@@ -44,41 +44,7 @@
     var(--glass-shadow);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --pink: #ff7aa8;
-    --orange: #ffa45c;
-    --yellow: #ffcf4d;
-    --blue: #6fa8ff;
-    --green: #5fd18f;
-    --mint: #5fe0c8;
-    --teal: #4fc4c4;
-    --red: #ff6b75;
-    --brown: #d6a37f;
-    --bg: #1d1a1c;
-    --surface: #292527;
-    --surface-variant: #363034;
-    --text: #f2e9ed;
-    --text-secondary: #b6a8b0;
-    --heading: #f2e1e8;
-    --tone-rose: rgb(224 69 123 / 9%);
-    --tone-neutral: rgb(182 168 176 / 7%);
-    --card-edge: rgb(215 187 200 / 10%);
-    --cancel-color: #c1b2bb;
-
-    --glass-fill: rgb(41 37 39 / 92%);
-    --glass-fill-strong: rgb(41 37 39 / 96%);
-    --glass-edge: rgb(0 0 0 / 55%);
-    --glass-highlight: rgb(255 255 255 / 24%);
-    --glass-highlight-soft: rgb(255 255 255 / 7%);
-    --glass-shadow: 0 10px 34px rgb(0 0 0 / 45%), 0 0 0 0.5px rgb(255 255 255 / 9%);
-    --glass-lens: rgb(255 255 255 / 12%);
-    --card-shadow: none;
-    --ambient-a: rgb(224 69 123 / 5%);
-  }
-}
-
-:root[data-night-dim="true"] {
+:root[data-theme="dark"] {
   --heading: #d6c7ce;
   --tone-rose: rgb(216 75 125 / 5%);
   --tone-neutral: rgb(182 168 176 / 4%);
@@ -161,6 +127,7 @@ body {
 .tab-item {
   --nav-color: var(--pink);
   --nav-tint: var(--tone-rose);
+  justify-content: center;
   gap: 1px;
   padding: 6px 0 5px;
   border-radius: 999px;
@@ -187,34 +154,65 @@ body {
   height: 26px;
 }
 
-.tab-item.primary .tab-icon {
-  width: 44px;
-  height: 30px;
-  margin-top: 0;
-  background: linear-gradient(180deg, color-mix(in srgb, var(--pink) 82%, #fff), var(--pink));
-  box-shadow:
-    inset 0 1px 0.5px rgb(255 255 255 / 55%),
-    inset 0 0 0 0.5px rgb(0 0 0 / 12%),
-    0 4px 12px rgb(233 30 99 / 30%);
+.tab-item.primary {
+  flex: 0.95;
+  min-width: 60px;
+  min-height: 54px;
+  margin: 0 4px;
+  padding: 6px 2px;
+  justify-content: center;
+  gap: 3px;
+  border-radius: 20px;
+  background: var(--pink);
+  color: #fff;
+  box-shadow: 0 3px 10px rgb(161 41 81 / 16%);
+  transition: background 180ms ease, box-shadow 180ms ease, transform 180ms ease;
 }
 
 .tab-item.primary.active {
+  background: var(--pink);
+  background: color-mix(in srgb, var(--pink) 90%, #000);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 14%);
+}
+
+.tab-item.primary .tab-icon {
+  width: 26px;
+  height: 26px;
+  margin: 0;
+  border-radius: 0;
   background: transparent;
+  color: #fff;
+  box-shadow: none;
 }
 
 .tab-item.primary.active .tab-icon {
-  transform: scale(1.06);
+  transform: none;
+  box-shadow: none;
 }
 
-.tab-item.primary,
-.tab-item.primary .tab-icon,
+.tab-item.primary:active {
+  transform: scale(0.96);
+}
+
+.tab-item:focus-visible {
+  outline: 2px solid var(--pink);
+  outline-offset: 2px;
+}
+
+.tab-item.primary > span:last-child {
+  color: #fff;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
 .amount-shortcut.active {
   color: var(--surface);
 }
 
-/* 底栏里文字在粉色圆钮下方的玻璃底上，用白色会看不见 */
-.tab-item.primary > span:last-child {
-  color: var(--pink);
+@media (prefers-reduced-motion: reduce) {
+  .tab-item.primary {
+    transition: none;
+  }
 }
 
 /* ---------- 卡片 / 分组 ---------- */
@@ -502,30 +500,15 @@ select:focus {
     font-size: 12px;
   }
 
-  /* 主按钮有投影，上下多留一点距离，避免和选中态底色贴在一起 */
   .tab-item.primary {
-    margin-block: 6px;
-  }
-
-  .tab-item.primary {
-    background: linear-gradient(180deg, color-mix(in srgb, var(--pink) 82%, #fff), var(--pink));
-    box-shadow:
-      inset 0 1px 0.5px rgb(255 255 255 / 55%),
-      inset 0 0 0 0.5px rgb(0 0 0 / 12%),
-      0 8px 22px rgb(233 30 99 / 26%);
-  }
-
-  .tab-item.primary .tab-icon {
-    background: transparent;
-    box-shadow: none;
-  }
-
-  .tab-item.primary > span:last-child {
-    color: var(--surface);
-  }
-
-  .tab-item.primary.active {
-    background: linear-gradient(180deg, color-mix(in srgb, var(--pink) 82%, #fff), var(--pink));
+    flex: 0 0 auto;
+    min-height: 76px;
+    margin: 6px 0;
+    padding: 12px 4px;
+    gap: 6px;
+    border-radius: 24px;
+    background: var(--pink);
+    box-shadow: 0 3px 10px rgb(161 41 81 / 16%);
   }
 
   .modal-backdrop {

@@ -53,7 +53,7 @@ export function App() {
   const [shareError, setShareError] = useState("");
   const [settings] = useSettings();
 
-  useNightDimming(settings.themeMode);
+  useTheme(settings.themeMode);
 
   useEffect(() => {
     const expired = () => {
@@ -309,6 +309,7 @@ function AuthedApp({ settings, onLogout }: { settings: AppSettings; onLogout: ()
               key={item.key}
               href={TAB_PATHS[item.key]}
               className={`tab-item ${item.key === "quickLog" ? "primary" : ""} ${tab === item.key ? "active" : ""}`}
+              aria-current={tab === item.key ? "page" : undefined}
               onClick={(event) => {
                 event.preventDefault();
                 navigateToTab(item.key);
@@ -333,13 +334,9 @@ function AuthedApp({ settings, onLogout }: { settings: AppSettings; onLogout: ()
   );
 }
 
-function useNightDimming(mode: ThemeMode) {
+function useTheme(mode: ThemeMode) {
   useEffect(() => {
     const root = document.documentElement;
-    // 手动模式写到 data-theme:CSS 用它屏蔽系统深色媒体查询。
-    // 不支持 prefers-color-scheme 的老 iPad 也能靠"黑夜"直接切到夜间配色。
-    if (mode === "auto") delete root.dataset.theme;
-    else root.dataset.theme = mode;
     const themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
     let transitionTimer = 0;
 
@@ -348,24 +345,20 @@ function useNightDimming(mode: ThemeMode) {
 
       const now = new Date();
       const hour = now.getHours();
-      const isNight = mode === "dark" || (mode === "auto" && (hour >= 20 || hour < 7));
+      const isNight = mode === "dark" || (mode === "auto" && (hour >= 20 || hour < 9));
 
-      if (isNight) {
-        root.dataset.nightDim = "true";
-        themeColor?.setAttribute("content", "#09080b");
-      } else {
-        delete root.dataset.nightDim;
-        themeColor?.setAttribute("content", "#e91e63");
-      }
+      // 自动仅决定使用白天还是黑夜,与手动模式共用同一套配色。
+      root.dataset.theme = isNight ? "dark" : "light";
+      themeColor?.setAttribute("content", isNight ? "#09080b" : "#e91e63");
 
       if (mode !== "auto") return;
 
       const nextTransition = new Date(now);
       if (hour >= 20) {
         nextTransition.setDate(nextTransition.getDate() + 1);
-        nextTransition.setHours(7, 0, 1, 0);
-      } else if (hour < 7) {
-        nextTransition.setHours(7, 0, 1, 0);
+        nextTransition.setHours(9, 0, 0, 0);
+      } else if (hour < 9) {
+        nextTransition.setHours(9, 0, 0, 0);
       } else {
         nextTransition.setHours(20, 0, 1, 0);
       }
@@ -378,11 +371,14 @@ function useNightDimming(mode: ThemeMode) {
     };
 
     update();
-    document.addEventListener("visibilitychange", handleVisibilityChange);
+    if (mode === "auto") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
     return () => {
       window.clearTimeout(transitionTimer);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-      delete root.dataset.nightDim;
+      if (mode === "auto") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
       delete root.dataset.theme;
       themeColor?.setAttribute("content", "#e91e63");
     };
