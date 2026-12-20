@@ -21,7 +21,11 @@ export interface CreateShareKey {
   durationDays: 1 | 7 | 30 | null;
 }
 
-export type FeedingType = "formula" | "mixed";
+export type FeedingType = "formula" | "mixed" | "supplement";
+
+export function isSupplementFeeding(record: Pick<FeedingRecord, "feedingType">): boolean {
+  return record.feedingType === "supplement";
+}
 
 export type BloodGlucoseMoment =
   | "beforeBreakfast"

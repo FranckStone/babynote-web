@@ -1,6 +1,6 @@
 // 喂奶趋势分析：按天汇总奶量、识别疑似重复记录，并生成近 7 天与前 7 天的对比结论。
 
-import type { FeedingRecord, WeightRecord } from "../../shared/types";
+import { isSupplementFeeding, type FeedingRecord, type WeightRecord } from "../../shared/types";
 import { DateDisplay } from "./display";
 
 /** 与上一条间隔小于该值的记录视为连点产生的重复记录，不计入统计。 */
@@ -56,12 +56,20 @@ export function dedupeFeedings(feedings: FeedingRecord[]) {
   const ascending = [...feedings].sort((a, b) => a.startedAt - b.startedAt);
   const kept: FeedingRecord[] = [];
   const duplicates: FeedingRecord[] = [];
+  let lastMain: FeedingRecord | null = null;
+  let lastSupplement: FeedingRecord | null = null;
   for (const record of ascending) {
-    const previous = kept[kept.length - 1];
+    const supplement = isSupplementFeeding(record);
+    const previous = supplement ? lastSupplement : lastMain;
     if (previous && record.startedAt - previous.startedAt < DUPLICATE_WINDOW_MS) {
       duplicates.push(record);
     } else {
       kept.push(record);
+      if (supplement) {
+        lastSupplement = record;
+      } else {
+        lastMain = record;
+      }
     }
   }
   return { kept, duplicates };
@@ -71,24 +79,27 @@ function summarize(days: FeedingDay[]): PeriodSummary | null {
   if (days.length === 0) return null;
   const totalML = days.reduce((sum, day) => sum + day.totalML, 0);
   const count = days.reduce((sum, day) => sum + day.count, 0);
-  const amounts = days.flatMap((day) => day.feeds.map((feed) => feed.amountML).filter((ml): ml is number => ml != null));
+  const knownMainFeedCount = days
+    .flatMap((day) => day.feeds)
+    .filter((feed) => !isSupplementFeeding(feed) && feed.amountML != null).length;
   const gaps = days.map((day) => day.longestGapHours).filter((gap): gap is number => gap != null);
   return {
     days: days.length,
     dailyML: totalML / days.length,
     feedsPerDay: count / days.length,
-    perFeedML: amounts.length > 0 ? amounts.reduce((sum, ml) => sum + ml, 0) / amounts.length : null,
+    perFeedML: knownMainFeedCount > 0 ? totalML / knownMainFeedCount : null,
     smallFeeds: days.reduce((sum, day) => sum + day.bands.small, 0),
     longestGapHours: gaps.length > 0 ? Math.max(...gaps) : null,
   };
 }
 
-/** Intervals only use feeds inside the selection, including gaps across empty days. */
+/** Intervals only use main feeds inside the selection, including gaps across empty days. */
 export function scopeFeedingIntervals(days: FeedingDay[]): FeedingDay[] {
   let previousStart: number | null = null;
   return days.map((day) => {
     let longestGapHours: number | null = null;
     for (const feed of day.feeds) {
+      if (isSupplementFeeding(feed)) continue;
       if (previousStart != null) {
         longestGapHours = Math.max(longestGapHours ?? 0, (feed.startedAt - previousStart) / 3_600_000);
       }
@@ -121,7 +132,9 @@ export function analyzeFeedings(
   const byDay = new Map<number, FeedingRecord[]>();
   for (const record of kept) {
     const day = DateDisplay.startOfDay(record.startedAt);
-    byDay.set(day, [...(byDay.get(day) ?? []), record]);
+    const group = byDay.get(day) ?? [];
+    group.push(record);
+    byDay.set(day, group);
   }
 
   // 从第一条记录所在日连续铺到今天，没有记录的日子也保留为 0,避免图表跳天。
@@ -132,26 +145,33 @@ export function analyzeFeedings(
       const feeds = byDay.get(day) ?? [];
       const bands: Record<AmountBandKey, number> = { small: 0, medium: 0, full: 0 };
       let totalML = 0;
-      let amountCount = 0;
+      let mainCount = 0;
+      let mainAmountCount = 0;
       let longestGapHours: number | null = null;
       for (const feed of feeds) {
+        const supplement = isSupplementFeeding(feed);
         if (feed.amountML != null) {
           totalML += feed.amountML;
-          amountCount += 1;
-          bands[bandOf(feed.amountML)] += 1;
+          if (!supplement) {
+            mainAmountCount += 1;
+            bands[bandOf(feed.amountML)] += 1;
+          }
         }
-        if (previousStart != null) {
-          const gap = (feed.startedAt - previousStart) / 3_600_000;
-          longestGapHours = Math.max(longestGapHours ?? 0, gap);
+        if (!supplement) {
+          mainCount += 1;
+          if (previousStart != null) {
+            const gap = (feed.startedAt - previousStart) / 3_600_000;
+            longestGapHours = Math.max(longestGapHours ?? 0, gap);
+          }
+          previousStart = feed.startedAt;
         }
-        previousStart = feed.startedAt;
       }
       days.push({
         day,
         isToday: day === todayStart,
         totalML,
-        count: feeds.length,
-        averageML: amountCount > 0 ? totalML / amountCount : null,
+        count: mainCount,
+        averageML: mainAmountCount > 0 ? totalML / mainAmountCount : null,
         bands,
         longestGapHours,
         rollingAverageML: null,
@@ -162,13 +182,12 @@ export function analyzeFeedings(
 
   // 第一天通常只记了半天，从第二天起才算完整天。
   const completeDays = days.filter((day, index) => !day.isToday && index > 0);
-  for (const day of days) {
-    if (day.isToday) continue;
-    const window = completeDays.filter((candidate) => candidate.day <= day.day).slice(-7);
-    if (window.length === 7 && window[window.length - 1].day === day.day) {
-      day.rollingAverageML = window.reduce((sum, candidate) => sum + candidate.totalML, 0) / 7;
-    }
-  }
+  let rollingTotal = 0;
+  completeDays.forEach((day, index) => {
+    rollingTotal += day.totalML;
+    if (index >= 7) rollingTotal -= completeDays[index - 7].totalML;
+    if (index >= 6) day.rollingAverageML = rollingTotal / 7;
+  });
 
   const recentDays = completeDays.slice(-7);
   const previousDays = completeDays.slice(-14, -7);
@@ -184,7 +203,7 @@ export function analyzeFeedings(
       .filter((feed) => (feed.startedAt - day.day) / 60_000 <= minutesIntoDay)
       .reduce((sum, feed) => sum + (feed.amountML ?? 0), 0),
   );
-  const lastFeed = kept[kept.length - 1];
+  const lastFeed = [...kept].reverse().find((feed) => !isSupplementFeeding(feed));
 
   const latestWeight = [...weights].sort((a, b) => b.recordedAt - a.recordedAt)[0];
   const recent = summarize(recentDays);
@@ -361,7 +380,9 @@ export function buildAISummary(analysis: FeedingAnalysis, now = Date.now()) {
       .filter((day) => day.day >= detailFrom)
       .map((day) => ({
         日期: dateText(day.day),
-        喂奶: day.feeds.map((feed) => `${DateDisplay.clockTime(feed.startedAt)} ${feed.amountML ?? "?"}ml`).join(", "),
+        喂奶: day.feeds
+          .map((feed) => `${DateDisplay.clockTime(feed.startedAt)} ${isSupplementFeeding(feed) ? "加奶" : ""}${feed.amountML ?? "?"}ml`)
+          .join(", "),
       })),
     今天: {
       截至现在ml: Math.round(analysis.today.totalML),

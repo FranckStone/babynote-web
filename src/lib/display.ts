@@ -145,6 +145,7 @@ export const medicationPresets: MedicationPreset[] = [
 export const feedingTypeNames: Record<string, string> = {
   formula: "奶粉",
   mixed: "混合",
+  supplement: "加奶",
 };
 
 export const bloodGlucoseMoments = [

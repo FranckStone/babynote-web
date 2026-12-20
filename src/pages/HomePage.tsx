@@ -1,3 +1,5 @@
+import { useRefreshAt } from "../lib/useRefreshAt";
+import { isSupplementFeeding } from "../../shared/types";
 import { Icon } from "../components/Icon";
 import { EmptyState, SummaryCard } from "../components/widgets";
 import { DateDisplay, WeightDisplay, bloodGlucoseMomentNames, excretionTypeNames, format1 } from "../lib/display";
@@ -9,7 +11,29 @@ export function HomePage() {
 
   const recentItems = buildRecentTimeline(records, 4);
 
-  const todayCount = (times: number[]) => times.filter((time) => DateDisplay.isToday(time)).length;
+  const start = DateDisplay.startOfDay(Date.now());
+  const end = DateDisplay.nextDay(start);
+  useRefreshAt(end);
+  const todayCount = (rows: { recordedAt: number }[]) => {
+    let count = 0;
+    for (const row of rows) {
+      if (row.recordedAt < start) break;
+      if (row.recordedAt < end) count++;
+    }
+    return count;
+  };
+  let todaySupplementCount = 0;
+  let todayMainCount = 0;
+  for (const record of records.feedings) {
+    if (record.startedAt < start) break;
+    if (record.startedAt >= end) continue;
+    if (isSupplementFeeding(record)) todaySupplementCount++;
+    else todayMainCount++;
+  }
+  const latestFeeding = records.feedings.find((record) => !isSupplementFeeding(record)) ?? records.feedings[0];
+  const feedingSubtitle = latestFeeding
+    ? `最近 ${DateDisplay.time(latestFeeding.startedAt)}${todaySupplementCount > 0 ? ` · 加奶 ${todaySupplementCount} 次` : ""}`
+    : "还没有记录";
 
   return (
     <div className="page home-page">
@@ -18,8 +42,8 @@ export function HomePage() {
       <div className="grid-2 home-summary-grid">
         <SummaryCard
           title="今日喂奶"
-          value={`${todayCount(records.feedings.map((record) => record.startedAt))} 次`}
-          subtitle={records.feedings[0] ? `最近 ${DateDisplay.time(records.feedings[0].startedAt)}` : "还没有记录"}
+          value={`${todayMainCount} 次`}
+          subtitle={feedingSubtitle}
           tint="var(--pink)"
         />
         <SummaryCard
@@ -30,7 +54,7 @@ export function HomePage() {
         />
         <SummaryCard
           title="今日用药"
-          value={`${todayCount(records.medications.map((record) => record.recordedAt))} 次`}
+          value={`${todayCount(records.medications)} 次`}
           subtitle={records.medications[0]?.name ?? "还没有记录"}
           tint="var(--blue)"
         />
@@ -42,7 +66,7 @@ export function HomePage() {
         />
         <SummaryCard
           title="今日胎动"
-          value={`${todayCount(records.fetalMovements.map((record) => record.recordedAt))} 次`}
+          value={`${todayCount(records.fetalMovements)} 次`}
           subtitle={
             records.fetalMovements[0] ? DateDisplay.time(records.fetalMovements[0].recordedAt) : "还没有记录"
           }
@@ -50,7 +74,7 @@ export function HomePage() {
         />
         <SummaryCard
           title="今日血糖"
-          value={`${todayCount(records.bloodGlucoses.map((record) => record.recordedAt))} 次`}
+          value={`${todayCount(records.bloodGlucoses)} 次`}
           subtitle={
             records.bloodGlucoses[0]
               ? `${bloodGlucoseMomentNames[records.bloodGlucoses[0].moment]} ${format1(records.bloodGlucoses[0].valueMMOL)}`
@@ -60,7 +84,7 @@ export function HomePage() {
         />
         <SummaryCard
           title="今日屎尿"
-          value={`${todayCount(records.excretions.map((record) => record.recordedAt))} 次`}
+          value={`${todayCount(records.excretions)} 次`}
           subtitle={
             records.excretions[0]
               ? `${excretionTypeNames[records.excretions[0].type]} ${DateDisplay.time(records.excretions[0].recordedAt)}`

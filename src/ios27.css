@@ -344,6 +344,12 @@ select:focus {
   background: rgb(83 127 115 / 10%);
 }
 
+.quick-action-button.supplement {
+  --quick-action-rgb: 229 120 42;
+  border-radius: 30px;
+  background: rgb(229 120 42 / 10%);
+}
+
 /* 确认弹窗用白底与玫瑰粉强调操作。 */
 .record-delete-backdrop {
   background: rgb(45 35 40 / 28%);

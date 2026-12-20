@@ -1,3 +1,4 @@
+import { isSupplementFeeding } from "../../shared/types";
 import type {
   AllRecords,
   BloodGlucoseRecord,
@@ -97,9 +98,11 @@ function fetalMovementDetail(record: FetalMovementRecord): string {
   return parts.length > 0 ? parts.join(" · ") : "未填写次数或时长";
 }
 
-function makeItems(records: AllRecords): TimelineItem[][] {
+// 各组按时间倒序，首页每组最多只需格式化 limit 条。
+function makeItems(records: AllRecords, limit?: number): TimelineItem[][] {
+  const take = <T>(rows: T[]) => limit == null ? rows : rows.slice(0, limit);
   return [
-    records.feedings.map((record): TimelineItem => ({
+    take(records.feedings).map((record): TimelineItem => ({
       id: `feeding-${record.id}`,
       recordedAt: record.startedAt,
       kind: "feeding",
@@ -108,7 +111,7 @@ function makeItems(records: AllRecords): TimelineItem[][] {
       note: record.note,
       record: { kind: "feeding", record },
     })),
-    records.weights.map((record): TimelineItem => ({
+    take(records.weights).map((record): TimelineItem => ({
       id: `weight-${record.id}`,
       recordedAt: record.recordedAt,
       kind: "weight",
@@ -117,7 +120,7 @@ function makeItems(records: AllRecords): TimelineItem[][] {
       note: record.note,
       record: { kind: "weight", record },
     })),
-    records.medications.map((record): TimelineItem => ({
+    take(records.medications).map((record): TimelineItem => ({
       id: `medication-${record.id}`,
       recordedAt: record.recordedAt,
       kind: "medication",
@@ -126,7 +129,7 @@ function makeItems(records: AllRecords): TimelineItem[][] {
       note: record.note,
       record: { kind: "medication", record },
     })),
-    records.checkups.map((record): TimelineItem => ({
+    take(records.checkups).map((record): TimelineItem => ({
       id: `checkup-${record.id}`,
       recordedAt: record.recordedAt,
       kind: "checkup",
@@ -135,7 +138,7 @@ function makeItems(records: AllRecords): TimelineItem[][] {
       note: record.note,
       record: { kind: "checkup", record },
     })),
-    records.fetalMovements.map((record): TimelineItem => ({
+    take(records.fetalMovements).map((record): TimelineItem => ({
       id: `fetalMovement-${record.id}`,
       recordedAt: record.recordedAt,
       kind: "fetalMovement",
@@ -144,7 +147,7 @@ function makeItems(records: AllRecords): TimelineItem[][] {
       note: record.note,
       record: { kind: "fetalMovement", record },
     })),
-    records.bloodGlucoses.map((record): TimelineItem => ({
+    take(records.bloodGlucoses).map((record): TimelineItem => ({
       id: `bloodGlucose-${record.id}`,
       recordedAt: record.recordedAt,
       kind: "bloodGlucose",
@@ -153,7 +156,7 @@ function makeItems(records: AllRecords): TimelineItem[][] {
       note: record.note,
       record: { kind: "bloodGlucose", record },
     })),
-    records.excretions.map((record): TimelineItem => ({
+    take(records.excretions).map((record): TimelineItem => ({
       id: `excretion-${record.id}`,
       recordedAt: record.recordedAt,
       kind: "excretion",
@@ -165,8 +168,43 @@ function makeItems(records: AllRecords): TimelineItem[][] {
   ];
 }
 
-export function buildTimeline(records: AllRecords): TimelineItem[] {
-  return makeItems(records)
+// 从新到旧扫描，为当天每条记录补上前一次同类时间，允许跨天。
+export function dayIntervals(records: AllRecords, start: number, end: number) {
+  const previous = new Map<FeedingRecord | ExcretionRecord, number>();
+  let nextFeed: FeedingRecord | undefined;
+  for (const feed of records.feedings) {
+    if (feed.startedAt >= end || isSupplementFeeding(feed)) continue;
+    if (nextFeed) previous.set(nextFeed, feed.startedAt);
+    if (feed.startedAt < start) break;
+    nextFeed = feed;
+  }
+  const nextByType = new Map<ExcretionRecord["type"], ExcretionRecord>();
+  for (const entry of records.excretions) {
+    if (entry.recordedAt >= end) continue;
+    const next = nextByType.get(entry.type);
+    if (next) previous.set(next, entry.recordedAt);
+    if (entry.recordedAt < start) {
+      nextByType.delete(entry.type);
+      if (nextByType.size === 0) break;
+    } else nextByType.set(entry.type, entry);
+  }
+  return previous;
+}
+
+export function buildTimeline(records: AllRecords, start = -Infinity, end = Infinity): TimelineItem[] {
+  const inRange = (row: AllRecords[keyof AllRecords][number]) => {
+    const time = "startedAt" in row ? row.startedAt : row.recordedAt;
+    return time >= start && time < end;
+  };
+  return makeItems({
+    feedings: records.feedings.filter(inRange),
+    weights: records.weights.filter(inRange),
+    medications: records.medications.filter(inRange),
+    checkups: records.checkups.filter(inRange),
+    fetalMovements: records.fetalMovements.filter(inRange),
+    bloodGlucoses: records.bloodGlucoses.filter(inRange),
+    excretions: records.excretions.filter(inRange),
+  })
     .flat()
     .sort((a, b) => b.recordedAt - a.recordedAt);
 }
@@ -175,7 +213,7 @@ export function buildRecentTimeline(records: AllRecords, limit: number): Timelin
   if (limit <= 0) return [];
 
   // 每组已按时间倒序,归并取最新 limit 条。
-  const groups = makeItems(records);
+  const groups = makeItems(records, limit);
   const indices = groups.map(() => 0);
   const recent: TimelineItem[] = [];
 

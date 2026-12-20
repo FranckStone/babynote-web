@@ -60,6 +60,18 @@ test("standalone runtime preserves auth, seven record types, trash, sharing, Web
   socket.send("ping");
   assert.equal(String((await pong)[0]), "pong");
 
+  let version = (await request("/api/records")).headers.get("x-records-version")!;
+  assert.ok(version);
+  const checkVersion = async (changed: boolean) => {
+    const response = await fetch(origin + "/api/records", { headers: { cookie, "X-Records-Version": version } });
+    const next = response.headers.get("x-records-version")!;
+    assert.ok(next);
+    assert.equal(response.status, changed ? 200 : 204);
+    assert.equal(next !== version, changed);
+    if (!changed) assert.equal(await response.text(), "");
+    version = next;
+  };
+  await checkVersion(false);
   const types = [
     ["feeding", "feedings", { startedAt: Date.now(), feedingType: "formula", amountML: 123.5, note: "test" }],
     ["weight", "weights", { recordedAt: Date.now(), weightKG: 6.25, note: "test" }],
@@ -74,14 +86,18 @@ test("standalone runtime preserves auth, seven record types, trash, sharing, Web
     const created = await request(`/api/${kind}`, "POST", data);
     assert.equal(created.status, 201, await created.clone().text());
     const row = await created.json();
+    await checkVersion(true);
     assert.equal(String((await notified)[0]), "records-changed");
     assert.equal((await request("/api/records")).headers.get("cache-control"), "no-store");
     assert.equal((await (await request("/api/records")).json())[group][0].id, row.id);
     assert.equal((await request(`/api/${kind}/${row.id}`, "PUT", { note: "changed" })).status, 200);
+    await checkVersion(true);
     assert.equal((await request(`/api/${kind}/${row.id}`, "DELETE")).status, 200);
+    await checkVersion(true);
     assert.equal((await (await request("/api/records")).json())[group].length, 0);
     assert.equal((await (await request("/api/trash")).json()).length, 1);
     assert.equal((await request(`/api/trash/${kind}/${row.id}/restore`, "POST")).status, 200);
+    await checkVersion(true);
     assert.equal((await (await request("/api/records")).json())[group][0].note, "changed");
   }
   const keyResponse = await request("/api/share-links", "POST", { name: "read-only", permission: "read", durationDays: null });
@@ -98,6 +114,8 @@ test("standalone runtime preserves auth, seven record types, trash, sharing, Web
   assert.equal((await request("/api/ai/feeding-analysis", "POST", { summary: {} })).status, 503);
   await request("/api/excretion/1", "DELETE");
   assert.equal((await request("/api/trash/excretion/1", "DELETE")).status, 200);
+  await checkVersion(true);
+  await checkVersion(false);
   socket.close();
   await once(socket, "close");
   await server.stop();

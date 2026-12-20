@@ -4,12 +4,11 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
 import type { AllRecords, RecordKind } from "../shared/types";
-import { api } from "./api";
+import { createRecordActions } from "./lib/recordActions";
 import { startRecordSync } from "./lib/recordSync";
 
 const EMPTY_RECORDS: AllRecords = {
@@ -37,47 +36,12 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [records, setRecords] = useState<AllRecords>(EMPTY_RECORDS);
   const [isLoading, setIsLoading] = useState(true);
 
-  const reloadVersion = useRef(0);
-  const reload = useCallback(async () => {
-    const version = ++reloadVersion.current;
-    try {
-      const data = await api.fetchRecords();
-      // 写入后的补拉与后台同步可能重叠，旧请求不能覆盖新请求的结果。
-      if (version === reloadVersion.current) setRecords(data);
-    } finally {
-      if (version === reloadVersion.current) setIsLoading(false);
-    }
-  }, []);
-
-  useEffect(() => startRecordSync(reload), [reload]);
-
-  const create = useCallback(
-    async (kind: RecordKind, payload: Record<string, unknown>) => {
-      await api.create(kind, payload);
-      await reload();
-    },
-    [reload],
-  );
-
-  const update = useCallback(
-    async (kind: RecordKind, id: number, payload: Record<string, unknown>) => {
-      await api.update(kind, id, payload);
-      await reload();
-    },
-    [reload],
-  );
-
-  const remove = useCallback(
-    async (kind: RecordKind, id: number) => {
-      await api.remove(kind, id);
-      await reload();
-    },
-    [reload],
-  );
+  const [actions] = useState(() => createRecordActions(setRecords, () => setIsLoading(false)));
+  useEffect(() => startRecordSync(actions.reload), [actions]);
 
   const value = useMemo(
-    () => ({ records, isLoading, reload, create, update, remove }),
-    [records, isLoading, reload, create, update, remove],
+    () => ({ records, isLoading, ...actions }),
+    [records, isLoading, actions],
   );
 
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>;

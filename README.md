@@ -29,7 +29,7 @@ npm run dev                     # 构建前端并启动 wrangler dev(http://loca
 
 ## 放大计时的喂奶记录
 
-放大后的喂奶按钮固定记录 120 ml，不再根据历史记录或喂奶间隔估算奶量。保存后可在今天记录中调整实际奶量。
+放大后的「喂奶」按钮固定记录 120 ml，「加奶」按钮固定记录 30 ml（不改变倒计时），不再根据历史记录或喂奶间隔估算奶量。保存后可在今天记录中调整实际奶量。
 
 ## 分享给家人
 
@@ -83,7 +83,8 @@ Key 保存在 D1，刷新或换设备后仍可查看和复制。列表显示权�
 
 - `POST /api/login` `{password}` → 设置会话 cookie
 - `POST /api/logout`
-- `GET /api/records` → 一次返回全部 7 类记录(按时间倒序)
+- `GET /api/records` 首次返回全部 7 类记录（按时间、ID 倒序）和响应头 `X-Records-Version`。后续请求带上此版本，数据未变时返回 204。前台每 30 秒检查一次，WebSocket 通知和恢复前台时也会检查。写入成功后立即使用返回记录，后续校对失败不会提示重复提交。
+- 版本同步需要 `0006_record_revision.sql`，请在发布新版 Worker 前执行 `npm run db:migrate:remote`。独立 Node 服务启动时自动迁移。数据库触发器覆盖七类记录的新增、编辑、移入回收站、恢复和永久删除。
 - `POST /api/:kind` / `PUT /api/:kind/:id` / `DELETE /api/:kind/:id`
   (`kind` ∈ feeding | weight | medication | checkup | fetalMovement | bloodGlucose | excretion)
 
@@ -107,7 +108,16 @@ AUTH_PASSWORD='设置网站密码' AUTH_SECRET='设置随机签名密钥' npm ru
 
 默认监听 `127.0.0.1:3000`，数据库为 `data/babynote.sqlite`，启动时自动应用 `migrations/`。
 可通过 `HOST`、`PORT`、`DATABASE_PATH` 覆盖。默认 Cookie 要求 HTTPS；仅在临时 HTTP 验证时
-设置 `COOKIE_SECURE=false`。AI 解读需要单独提供 `DEEPSEEK_API_KEY`，可选 `DEEPSEEK_MODEL`。
+设置 `COOKIE_SECURE=false`。管理员可在「设置 → AI 服务」填写 OpenAI、DeepSeek API Key，
+并选择喂奶趋势解读使用的服务（默认 DeepSeek）。Key 留空保留原配置，可替换或移除；
+保存后立即生效，不需要重启。分享链接访客不能查看或修改 AI 配置。
+
+也可通过服务器环境变量提供 `OPENAI_API_KEY` / `DEEPSEEK_API_KEY`，可选
+`OPENAI_MODEL` / `DEEPSEEK_MODEL`（默认分别为 `gpt-4o-mini` / `deepseek-flash`）。
+页面保存的 Key 优先，移除后恢复对应环境变量的 Key。
+页面配置使用基于 `AUTH_SECRET` 的 AES-GCM 加密存储。管理员可点「查看 Key」显示页面保存的完整值，默认只显示配置状态。服务器环境变量中的 Key 由服务器管理。
+备份数据库时需妥善保管 `AUTH_SECRET`；更换该密钥后须重新填写 AI Key。
+升级时应用 `0005_ai_settings.sql` 迁移（独立 Node 服务启动时自动应用；Worker 使用现有 D1 迁移命令）。
 
 `aliyun-baby` 部署目录和运维配置：
 

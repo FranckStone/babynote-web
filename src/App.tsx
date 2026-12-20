@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { feedingAlarm } from "./alarm";
 import { Icon } from "./components/Icon";
 import { api, UnauthorizedError } from "./api";
-import type { SessionInfo } from "../shared/types";
+import { isSupplementFeeding, type SessionInfo } from "../shared/types";
 import { SessionContext, useAccess } from "./auth";
 import { HomePage } from "./pages/HomePage";
 import { QuickLogPage } from "./pages/QuickLogPage";
@@ -133,6 +133,16 @@ export function App() {
   );
 }
 
+function IcpFooter() {
+  return (
+    <footer className="icp-footer">
+      <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">
+        晋ICP备2025056548号-2
+      </a>
+    </footer>
+  );
+}
+
 function LoginPage({ onLoggedIn, initialError = "" }: { onLoggedIn: (session: SessionInfo) => void; initialError?: string }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState(initialError);
@@ -153,32 +163,35 @@ function LoginPage({ onLoggedIn, initialError = "" }: { onLoggedIn: (session: Se
 
   return (
     <div className="login-page">
-      <img className="login-logo" src="/icon-192.png" alt="宝宝笔记 Logo" />
-      <h1 style={{ margin: 0 }}>宝宝笔记</h1>
-      <form
-        className="login-card"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submit();
-        }}
-      >
-        <input
-          type="password"
-          placeholder="访问密码"
-          value={password}
-          autoFocus
-          onChange={(event) => setPassword(event.target.value)}
-        />
-        {error && <span className="error-text">{error}</span>}
-        <button
-          type="submit"
-          className="primary-button"
-          style={{ background: "var(--pink)", color: "#fff" }}
-          disabled={!password || isSubmitting}
+      <div className="login-main">
+        <img className="login-logo" src="/icon-192.png" alt="宝宝笔记 Logo" />
+        <h1 style={{ margin: 0 }}>宝宝笔记</h1>
+        <form
+          className="login-card"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
         >
-          {isSubmitting ? "登录中…" : "进入"}
-        </button>
-      </form>
+          <input
+            type="password"
+            placeholder="访问密码"
+            value={password}
+            autoFocus
+            onChange={(event) => setPassword(event.target.value)}
+          />
+          {error && <span className="error-text">{error}</span>}
+          <button
+            type="submit"
+            className="primary-button"
+            style={{ background: "var(--pink)", color: "#fff" }}
+            disabled={!password || isSubmitting}
+          >
+            {isSubmitting ? "登录中…" : "进入"}
+          </button>
+        </form>
+      </div>
+      <IcpFooter />
     </div>
   );
 }
@@ -243,8 +256,8 @@ function AuthedApp({ settings, onLogout }: { settings: AppSettings; onLogout: ()
     setTab(nextTab);
   };
 
-  // 喂奶记录或闹钟设置变化时重新计算提醒时间
-  const latestFeeding = records.feedings[0] ?? null;
+  // 喂奶记录或闹钟设置变化时重新计算提醒时间（加奶不重置倒计时）
+  const latestFeeding = records.feedings.find((record) => !isSupplementFeeding(record)) ?? null;
   const latestFeedingDate = latestFeeding ? (latestFeeding.endedAt ?? latestFeeding.startedAt) : null;
   useEffect(() => {
     feedingAlarm.update(
@@ -282,6 +295,8 @@ function AuthedApp({ settings, onLogout }: { settings: AppSettings; onLogout: ()
       {tab === "quickLog" && (canWrite ? <QuickLogPage /> : <TimelinePage />)}
       {tab === "stats" && <StatsPage />}
       {tab === "settings" && <SettingsPage onLogout={onLogout} />}
+
+      <IcpFooter />
 
       {isLoading && (
         <div style={{ position: "fixed", top: 12, left: 0, right: 0, textAlign: "center" }}>

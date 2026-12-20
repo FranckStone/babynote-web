@@ -235,5 +235,25 @@ test("record reads abort after 15 seconds and a subsequent read can succeed", as
   t.mock.timers.tick(15_000);
   await rejected;
   assert.equal(firstSignal!.aborted, true);
-  assert.deepEqual(await api.fetchRecords(), { feedings: [{ amount: 120 }] });
+  assert.deepEqual(await api.fetchRecords(), { version: null, records: { feedings: [{ amount: 120 }] } });
+});
+
+test("conditional reads keep the existing snapshot on 204", async (t) => {
+  setup(t);
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    assert.equal(new Headers(init.headers).get("x-records-version"), "42");
+    return new Response(null, { status: 204 });
+  });
+  assert.equal(await api.fetchRecords("42"), null);
+});
+
+test("a lost write response times out without automatically submitting a second record", async (t) => {
+  setup(t);
+  const fetch = t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) =>
+    new Promise<Response>((_resolve, reject) =>
+      init.signal!.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")))));
+  const failed = assert.rejects(api.create("feeding", {}), /核对记录/);
+  t.mock.timers.tick(20_000);
+  await failed;
+  assert.equal(fetch.mock.calls.length, 1);
 });

@@ -3,6 +3,7 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { createShareToken, verifyShareToken, createShareSession, verifyShareSession, isShareKeyActive, newShareKeyId, type ShareKeyRow } from "./share";
 import type { SessionInfo, ShareKey } from "../shared/types";
 import { streamFeedingAnalysis, type AIEnv } from "./ai";
+import { readAISettings, readSavedAIKey, resolveAIConfiguration, updateAISettings, validAISettingsUpdate } from "./aiSettings";
 
 // The subset shared by D1 and the standalone SQLite adapter.
 export interface DatabaseStatement {
@@ -31,6 +32,15 @@ export function createApp<B extends Bindings>(
   broadcastRecordsChanged: (env: B) => Promise<void>,
 ) {
   const app = new Hono<AppEnv<B>>();
+
+  // 数据已提交，通知服务故障不应导致客户端重试写入。前台轮询负责补同步。
+  async function notifyChange(env: B) {
+    try {
+      await broadcastRecordsChanged(env);
+    } catch {
+      console.warn("Failed to broadcast record change");
+    }
+  }
 
   // ---------- 鉴权:密码登录 + HMAC 签名 cookie ----------
 
@@ -123,6 +133,7 @@ export function createApp<B extends Bindings>(
     const permission = c.get("session").permission;
     const managesKeys = c.req.path === "/api/share-links" || c.req.path.startsWith("/api/share-links/");
     if (managesKeys && permission !== "owner") return c.json({ error: "仅密码登录的管理员可管理分享 Key" }, 403);
+    if (c.req.path === "/api/ai/settings" && permission !== "owner") return c.json({ error: "仅密码登录的管理员可管理 AI 配置" }, 403);
     // AI 解读只读取前端提交的统计摘要，不修改记录，只读分享也可使用。
     const isReadOnlyAction = c.req.path === "/api/ai/feeding-analysis";
     if (permission === "read" && !isReadOnlyAction && !["GET", "HEAD", "OPTIONS"].includes(c.req.method)) {
@@ -172,13 +183,42 @@ export function createApp<B extends Bindings>(
       .bind(body.disabled ? Date.now() : null, id).run();
     if (!result.meta.changes) return c.json({ error: "分享 Key 不存在" }, 404);
     const row = await c.env.DB.prepare("SELECT * FROM share_keys WHERE id = ?").bind(id).first<ShareKeyRow>();
-    await broadcastRecordsChanged(c.env);
+    await notifyChange(c.env);
     return c.json(await shareKeyJson(c.env.AUTH_SECRET, row!));
   });
 
   app.get("/api/events", events);
 
-  app.post("/api/ai/feeding-analysis", async (c) => streamFeedingAnalysis(c.env, await c.req.text()));
+  app.get("/api/ai/settings", async (c) => c.json(await readAISettings(c.env)));
+
+  app.patch("/api/ai/settings", async (c) => {
+    const body: unknown = await c.req.json().catch(() => null);
+    if (!validAISettingsUpdate(body)) return c.json({ error: "请选择有效的 AI 服务，并填写不含空白的 API Key（最多 4096 字符）" }, 400);
+    return c.json(await updateAISettings(c.env, body));
+  });
+
+  app.post("/api/ai/settings/:provider/reveal", async (c) => {
+    if (c.get("session").permission !== "owner") return c.json({ error: "仅密码登录的管理员可查看 AI API Key" }, 403);
+    const provider = c.req.param("provider");
+    if (provider !== "openai" && provider !== "deepseek") return c.json({ error: "无效的 AI 服务" }, 404);
+    try {
+      const key = await readSavedAIKey(c.env, provider);
+      if (key === null) return c.json({ error: "此服务没有通过页面保存的 API Key" }, 404);
+      return c.json({ key });
+    } catch {
+      return c.json({ error: "无法读取已保存的 API Key，请重新保存后再试" }, 503);
+    }
+  });
+
+  app.post("/api/ai/feeding-analysis", async (c) => {
+    let config;
+    try {
+      config = await resolveAIConfiguration(c.env);
+    } catch {
+      return c.json({ error: "AI 配置读取失败，请管理员检查配置或重新保存 API Key" }, 503);
+    }
+    return streamFeedingAnalysis(config, await c.req.text());
+  });
 
   // ---------- 记录表配置:统一的 CRUD ----------
 
@@ -264,13 +304,19 @@ export function createApp<B extends Bindings>(
 
   async function listAll(db: Database, config: TableConfig) {
     const { results } = await db
-      .prepare(`SELECT * FROM ${config.table} WHERE deleted_at IS NULL ORDER BY ${config.orderBy} DESC`)
+      .prepare(`SELECT * FROM ${config.table} WHERE deleted_at IS NULL ORDER BY ${config.orderBy} DESC, id DESC`)
       .all();
     return results.map((row) => rowToJson(config, row as Record<string, unknown>));
   }
 
-  // 全量读取:数据量小(个人记录),一次拉全,和 iOS/Android 版行为一致。
+  // 必须先读版本。读取各表期间如有并发写入，下次同步仍能发现变化。
   app.get("/api/records", async (c) => {
+    const revision = await c.env.DB.prepare("SELECT version FROM record_revision WHERE id = 1").first<{ version: number }>();
+    if (revision) {
+      const version = String(revision.version);
+      c.header("X-Records-Version", version);
+      if (c.req.header("X-Records-Version") === version) return c.body(null, 204);
+    }
     const [feedings, weights, medications, checkups, fetalMovements, bloodGlucoses, excretions] =
       await Promise.all([
         listAll(c.env.DB, TABLES.feeding),
@@ -332,7 +378,7 @@ export function createApp<B extends Bindings>(
       .prepare(`SELECT * FROM ${config.table} WHERE id = ?`)
       .bind(result.meta.last_row_id)
       .first();
-    await broadcastRecordsChanged(c.env);
+    await notifyChange(c.env);
     return c.json(rowToJson(config, row as Record<string, unknown>), 201);
   });
 
@@ -362,7 +408,7 @@ export function createApp<B extends Bindings>(
       .prepare(`SELECT * FROM ${config.table} WHERE id = ? AND deleted_at IS NULL`)
       .bind(id)
       .first();
-    await broadcastRecordsChanged(c.env);
+    await notifyChange(c.env);
     return c.json(rowToJson(config, row as Record<string, unknown>));
   });
 
@@ -377,7 +423,7 @@ export function createApp<B extends Bindings>(
       .bind(Date.now(), id)
       .run();
     if (result.meta.changes === 0) return c.json({ error: "记录不存在" }, 404);
-    await broadcastRecordsChanged(c.env);
+    await notifyChange(c.env);
     return c.json({ ok: true });
   });
 
@@ -392,7 +438,7 @@ export function createApp<B extends Bindings>(
       .bind(id)
       .run();
     if (result.meta.changes === 0) return c.json({ error: "回收站中没有这条记录" }, 404);
-    await broadcastRecordsChanged(c.env);
+    await notifyChange(c.env);
     return c.json({ ok: true });
   });
 
@@ -407,7 +453,7 @@ export function createApp<B extends Bindings>(
       .bind(id)
       .run();
     if (result.meta.changes === 0) return c.json({ error: "回收站中没有这条记录" }, 404);
-    await broadcastRecordsChanged(c.env);
+    await notifyChange(c.env);
     return c.json({ ok: true });
   });
 

@@ -20,6 +20,8 @@ const bindings: Bindings = {
   AUTH_PASSWORD: password,
   AUTH_SECRET: secret,
   COOKIE_SECURE: process.env.COOKIE_SECURE !== "false",
+  OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+  OPENAI_MODEL: process.env.OPENAI_MODEL,
   DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY,
   DEEPSEEK_MODEL: process.env.DEEPSEEK_MODEL,
 };

@@ -3,6 +3,7 @@ import { AnimatedList } from "../components/AnimatedList";
 import { Icon } from "../components/Icon";
 import { ExportDataModal } from "../components/ExportDataModal";
 import { ShareLinkCard } from "../components/ShareLinkCard";
+import { AISettingsCard } from "../components/AISettingsCard";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { TrashItem } from "../../shared/types";
 import { feedingAlarm } from "../alarm";
@@ -205,7 +206,7 @@ function RecycleBinModal({
         <Modal
           title="永久删除这条记录？"
           onDismiss={() => setConfirmingDelete(null)}
-          onSave={() => void permanentlyDelete(confirmingDelete)}
+          onSave={() => permanentlyDelete(confirmingDelete)}
           canSave={busyKey === null}
           saveLabel={busyKey === trashKey(confirmingDelete) ? "删除中…" : "永久删除"}
         >
@@ -252,6 +253,8 @@ export function SettingsPage({ onLogout }: { onLogout: () => void }) {
   return (
     <div className="page settings-page">
       <h1 className="page-title">设置</h1>
+
+      {isOwner && <AISettingsCard />}
 
       <section className="card settings-screen-card">
         <h2 className="card-title">屏幕</h2>

@@ -2,9 +2,11 @@ import { DeleteRecordButton } from "../components/DeleteRecordButton";
 import { AnimatedList } from "../components/AnimatedList";
 import { Icon, type IconName } from "../components/Icon";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ExcretionRecord, FeedingRecord } from "../../shared/types";
+import { isSupplementFeeding, type ExcretionRecord, type FeedingRecord, type FeedingType } from "../../shared/types";
 import { DateDisplay, formatFeedingAmount } from "../lib/display";
-import { feedingDurationMinutes } from "../lib/timeline";
+import { createAmountQueue } from "../lib/amountQueue";
+import { useRefreshAt } from "../lib/useRefreshAt";
+import { dayIntervals, feedingDurationMinutes } from "../lib/timeline";
 import { useData } from "../store";
 import { AmountPicker, IntervalHighlight, Modal, Segmented, feedingIntervalText } from "../components/widgets";
 
@@ -16,7 +18,7 @@ const FILTERS = [
 ] as const;
 
 type FilterKey = (typeof FILTERS)[number]["key"];
-type QuickAction = "feeding" | "poop" | "pee";
+type QuickAction = "feeding" | "supplement" | "poop" | "pee";
 type QuickActionStatus = "idle" | "saving" | "success" | "error";
 
 type DayRecord =
@@ -26,16 +28,18 @@ type DayRecord =
 export function QuickLogPage() {
   const { records, create, update, remove } = useData();
 
-  // 每秒刷新“距离上次喂奶”的实时计时(定时器见下方,对齐到整秒边界)
-  const [now, setNow] = useState(() => Date.now());
+  const now = Date.now();
 
-  const latestAmount = records.feedings.find((record) => record.amountML != null)?.amountML ?? null;
-  const [amountText, setAmountText] = useState("60");
+  const latestAmount =
+    records.feedings.find((record) => !isSupplementFeeding(record) && record.amountML != null)?.amountML ??
+    records.feedings.find((record) => record.amountML != null)?.amountML ??
+    null;
+  const [amountText, setAmountText] = useState("120");
   const appliedSuggestion = useRef(false);
   useEffect(() => {
     if (appliedSuggestion.current || latestAmount == null) return;
     const suggested = Math.floor(latestAmount);
-    setAmountText(`${[30, 60, 90, 120, 150, 180].includes(suggested) ? suggested : 60}`);
+    setAmountText(`${[30, 60, 90, 120, 150, 180].includes(suggested) ? suggested : 120}`);
     appliedSuggestion.current = true;
   }, [latestAmount]);
 
@@ -55,6 +59,7 @@ export function QuickLogPage() {
   }, [isFullscreen]);
   const [quickActionStatus, setQuickActionStatus] = useState<Record<QuickAction, QuickActionStatus>>({
     feeding: "idle",
+    supplement: "idle",
     poop: "idle",
     pee: "idle",
   });
@@ -78,7 +83,7 @@ export function QuickLogPage() {
     try {
       await save();
       setQuickActionStatus((previous) => ({ ...previous, [action]: "success" }));
-      if ("vibrate" in navigator) navigator.vibrate(24);
+      if (typeof navigator.vibrate === "function") navigator.vibrate(24);
       quickActionTimers.current[action] = window.setTimeout(() => {
         lockedQuickActions.current.delete(action);
         setQuickActionStatus((previous) => ({ ...previous, [action]: "idle" }));
@@ -96,31 +101,40 @@ export function QuickLogPage() {
     const status = quickActionStatus[action];
     if (status === "saving") return <><span className="quick-action-spinner" aria-hidden="true" />记录中…</>;
     if (status === "success") return <><Icon name="check" size="1em" strokeWidth={2.4} />已记录</>;
-    if (status === "error") return <><Icon name="alert" size="1em" strokeWidth={2.2} />失败，请重试</>;
+    if (status === "error") return <><Icon name="alert" size="1em" strokeWidth={2.2} />请核对记录</>;
     return <>{icon && <Icon name={icon} size="1em" strokeWidth={2.2} />}{label}</>;
   };
 
   // 行内奶量调整先缓存,0.45 秒无操作再落库
   const [pendingAmounts, setPendingAmounts] = useState<Record<number, number>>({});
-  const pendingTimers = useRef<Record<number, number>>({});
+  const [editError, setEditError] = useState("");
+  const queue = useMemo(() => createAmountQueue(
+    (id, amountML) => update("feeding", id, { amountML }),
+    (id, failed) => {
+      setPendingAmounts((previous) => {
+        const next = { ...previous };
+        delete next[id];
+        return next;
+      });
+      if (failed) setEditError("奶量修改未确认，请核对同步后的数值。");
+    },
+  ), [update]);
+  useEffect(() => {
+    const flush = () => { if (document.visibilityState === "hidden") queue.flush(); };
+    document.addEventListener("visibilitychange", flush);
+    return () => {
+      document.removeEventListener("visibilitychange", flush);
+      queue.flush();
+    };
+  }, [queue]);
 
   const displayedAmount = (record: FeedingRecord): number | null =>
     pendingAmounts[record.id] ?? record.amountML;
 
   const adjustRecordAmount = (record: FeedingRecord, delta: number) => {
-    const current = pendingAmounts[record.id] ?? Math.round(record.amountML ?? 0);
-    const updated = Math.max(current + delta, 0);
+    setEditError("");
+    const updated = queue.adjust(record.id, Math.round(record.amountML ?? 0), delta);
     setPendingAmounts((previous) => ({ ...previous, [record.id]: updated }));
-
-    window.clearTimeout(pendingTimers.current[record.id]);
-    pendingTimers.current[record.id] = window.setTimeout(async () => {
-      await update("feeding", record.id, { amountML: updated });
-      setPendingAmounts((previous) => {
-        const next = { ...previous };
-        delete next[record.id];
-        return next;
-      });
-    }, 450);
   };
 
   const dayStart = DateDisplay.startOfDay(now);
@@ -129,95 +143,94 @@ export function QuickLogPage() {
   const dayRecords = useMemo(() => {
     const items: DayRecord[] = [];
 
-    // feedings 按开始时间倒序,上一次喂奶就是倒序里的下一条。
-    records.feedings.forEach((record, index) => {
-      if (record.startedAt < dayStart || record.startedAt >= dayEnd) return;
-      items.push({
-        kind: "feeding",
-        record,
-        previousStartedAt: records.feedings[index + 1]?.startedAt ?? null,
-        recordedAt: record.startedAt,
-      });
-    });
-
-    records.excretions.forEach((record, index) => {
-      if (record.recordedAt < dayStart || record.recordedAt >= dayEnd) return;
-      const previousRecordedAt =
-        records.excretions.slice(index + 1).find((candidate) => candidate.type === record.type)?.recordedAt ?? null;
-      items.push({ kind: "excretion", record, previousRecordedAt, recordedAt: record.recordedAt });
-    });
-
-    return items
-      .filter((item) => {
-        if (filter === "all") return true;
-        if (filter === "feeding") return item.kind === "feeding";
-        if (filter === "poop") return item.kind === "excretion" && item.record.type === "poop";
-        return item.kind === "excretion" && item.record.type === "pee";
-      })
-      .sort((a, b) => b.recordedAt - a.recordedAt);
-  }, [records, dayStart, dayEnd, filter]);
-
-  // 3 小时内喂奶统计
-  const threeHourStats = useMemo(() => {
-    const windowStart = now - 3 * 60 * 60_000;
-    let count = 0;
-    let total = 0;
+    const previous = dayIntervals(records, dayStart, dayEnd);
     for (const record of records.feedings) {
-      if (record.startedAt < windowStart) break;
-      if (record.startedAt <= now + 1000) {
-        count += 1;
-        total += displayedAmount(record) ?? 0;
-      }
+      if (record.startedAt < dayStart) break;
+      if (record.startedAt >= dayEnd) continue;
+      items.push({ kind: "feeding", record, previousStartedAt: previous.get(record) ?? null, recordedAt: record.startedAt });
     }
-    return { count, total };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [records.feedings, now, pendingAmounts]);
+    for (const record of records.excretions) {
+      if (record.recordedAt < dayStart) break;
+      if (record.recordedAt >= dayEnd) continue;
+      items.push({ kind: "excretion", record, previousRecordedAt: previous.get(record) ?? null, recordedAt: record.recordedAt });
+    }
+    return items.sort((a, b) => b.recordedAt - a.recordedAt);
+  }, [records, dayStart, dayEnd]);
 
-  const previousFeeding = records.feedings.find((record) => record.startedAt <= now) ?? null;
-  const previousFeedingStart = previousFeeding?.startedAt ?? null;
-
-  // 对齐到“距上次喂奶”的整秒边界再刷新,让秒数文字和匀速进度环在同一刻进位
-  const tickPhase = (((previousFeedingStart ?? 0) % 1000) + 1000) % 1000;
-  useEffect(() => {
-    let timer = 0;
-    const scheduleTick = () => {
-      const sinceBoundary = (((Date.now() - tickPhase) % 1000) + 1000) % 1000;
-      timer = window.setTimeout(() => {
-        setNow(Date.now());
-        scheduleTick();
-      }, 1000 - sinceBoundary + 5);
-    };
-    scheduleTick();
-    return () => window.clearTimeout(timer);
-  }, [tickPhase]);
-  const hasAmount = amountText.trim() !== "" && Number.isFinite(Number(amountText.trim()));
-
-  const feedingButton = (label: string, amountML: number | null = hasAmount ? Number(amountText.trim()) : null) => (
-    <button
-      type="button"
-      className={`primary-button quick-action-button feeding ${quickActionStatus.feeding}`}
-      disabled={amountML == null || quickActionStatus.feeding === "saving" || quickActionStatus.feeding === "success"}
-      aria-busy={quickActionStatus.feeding === "saving"}
-      aria-live="polite"
-      onClick={() => {
-        if (amountML == null) return;
-        void runQuickAction("feeding", async () => {
-          await create("feeding", {
-            startedAt: Date.now(),
-            feedingType: "formula",
-            amountML,
-            note: "",
-          });
-          setNow(Date.now());
-        });
-      }}
-    >
-      {quickActionContent("feeding", null, label)}
-    </button>
+  const visibleRecords = dayRecords.filter((item) =>
+    filter === "all" || (item.kind === "feeding" ? filter === "feeding" : filter === item.record.type),
   );
+
+  // 列表只在跨天、未来记录生效或三小时窗口变化时因时间而刷新。
+  const threeHourStats = { count: 0, total: 0 };
+  let nextRefresh = dayEnd;
+  for (const record of records.feedings) {
+    const expiresAt = record.startedAt + 3 * 60 * 60_000;
+    if (expiresAt <= now) break;
+    if (record.startedAt > now) {
+      nextRefresh = Math.min(nextRefresh, record.startedAt);
+      continue;
+    }
+    nextRefresh = Math.min(nextRefresh, expiresAt);
+    threeHourStats.count++;
+    threeHourStats.total += displayedAmount(record) ?? 0;
+  }
+  useRefreshAt(nextRefresh);
+
+  const previousFeeding =
+    records.feedings.find((record) => !isSupplementFeeding(record) && record.startedAt <= now) ?? null;
+  const previousFeedingStart = previousFeeding?.startedAt ?? null;
+  const hasAmount = amountText.trim() !== "" && Number.isFinite(Number(amountText.trim())) && Number(amountText) >= 0;
+
+  const feedingActionButton = ({
+    action,
+    feedingType,
+    label,
+    subtitle,
+    amountML = hasAmount ? Number(amountText.trim()) : null,
+  }: {
+    action: "feeding" | "supplement";
+    feedingType: FeedingType;
+    label: string;
+    subtitle?: string;
+    amountML?: number | null;
+  }) => {
+    const status = quickActionStatus[action];
+    return (
+      <button
+        type="button"
+        className={`primary-button quick-action-button ${action} ${status}`}
+        disabled={amountML == null || status === "saving" || status === "success"}
+        aria-busy={status === "saving"}
+        aria-live="polite"
+        onClick={() => {
+          if (amountML == null) return;
+          void runQuickAction(action, async () => {
+            await create("feeding", {
+              startedAt: Date.now(),
+              feedingType,
+              amountML,
+              note: "",
+            });
+          });
+        }}
+      >
+        {status === "idle" ? (
+          <span className="quick-action-label-group">
+            <span>{label}</span>
+            {subtitle && <span className="quick-action-subtitle">{subtitle}</span>}
+          </span>
+        ) : (
+          quickActionContent(action, null, label)
+        )}
+      </button>
+    );
+  };
 
   // 日汇总
   const feedingItems = dayRecords.filter((item) => item.kind === "feeding") as Extract<DayRecord, { kind: "feeding" }>[];
+  const mainFeedingCount = feedingItems.filter((item) => !isSupplementFeeding(item.record)).length;
+  const supplementCount = feedingItems.length - mainFeedingCount;
   const feedingTotal = feedingItems.reduce((total, item) => total + (displayedAmount(item.record) ?? 0), 0);
   const poopCount = dayRecords.filter((item) => item.kind === "excretion" && item.record.type === "poop").length;
   const peeCount = dayRecords.filter((item) => item.kind === "excretion" && item.record.type === "pee").length;
@@ -227,13 +240,7 @@ export function QuickLogPage() {
       <h1 className="page-title">快速记录</h1>
 
       <section className="card quick-feeding-card" aria-label="喂奶">
-        <IntervalHighlight
-          text={feedingIntervalText(previousFeedingStart, now)}
-          runningSince={previousFeedingStart}
-          fitText
-          onClick={openFullscreen}
-          actionLabel="点击放大喂奶计时"
-        />
+        <LiveInterval start={previousFeedingStart} onClick={openFullscreen} paused={isFullscreen} />
 
         <div className="row" style={{ background: "var(--surface-variant)", borderRadius: 16, padding: 12 }}>
           <Icon name="bottle" size={22} style={{ color: "var(--pink)" }} />
@@ -253,11 +260,19 @@ export function QuickLogPage() {
 
         <AmountPicker
           amountText={amountText}
-          suggestionTitle={latestAmount != null ? `上次 ${Math.floor(latestAmount)} ml` : "默认 60 ml"}
+          suggestionTitle={latestAmount != null ? `上次 ${Math.floor(latestAmount)} ml` : "默认 120 ml"}
           onChange={setAmountText}
         />
 
-        {feedingButton("喂奶")}
+        <div className="quick-feeding-actions">
+          {feedingActionButton({ action: "feeding", feedingType: "formula", label: "喂奶" })}
+          {feedingActionButton({
+            action: "supplement",
+            feedingType: "supplement",
+            label: "加奶",
+            subtitle: "不改计时",
+          })}
+        </div>
       </section>
 
       {isFullscreen && (
@@ -278,11 +293,7 @@ export function QuickLogPage() {
           <span className="feeding-fullscreen-hint">点击任意位置退出</span>
           <div className="feeding-fullscreen-body">
             <span className="feeding-fullscreen-label">距上次喂奶</span>
-            <IntervalHighlight
-              text={feedingIntervalText(previousFeedingStart, now)}
-              runningSince={previousFeedingStart}
-              fitText
-            />
+            <LiveInterval start={previousFeedingStart} />
             <div className="feeding-fullscreen-meta">
               <span>
                 上次 {previousFeeding ? DateDisplay.clockTime(previousFeeding.startedAt) : "—"}
@@ -293,7 +304,16 @@ export function QuickLogPage() {
                 {threeHourStats.count > 0 ? ` · ${threeHourStats.count} 次` : ""}
               </span>
             </div>
-            {feedingButton("喂奶 120 ml", 120)}
+            <div className="feeding-fullscreen-actions">
+              {feedingActionButton({ action: "feeding", feedingType: "formula", label: "喂奶 120 ml", amountML: 120 })}
+              {feedingActionButton({
+                action: "supplement",
+                feedingType: "supplement",
+                label: "加奶 30 ml",
+                subtitle: "不改计时",
+                amountML: 30,
+              })}
+            </div>
           </div>
         </div>
       )}
@@ -340,10 +360,11 @@ export function QuickLogPage() {
         />
 
         <div className="quick-records-scroll">
+          {editError && <div className="error-text" role="alert">{editError}</div>}
           {dayRecords.length > 0 && (
               <span className="muted small semibold">
-                今天 · 奶 {feedingItems.length} 次 · 共 {formatFeedingAmount(feedingTotal)} · 屎{" "}
-                {poopCount} 次 · 尿 {peeCount} 次
+                今天 · 奶 {mainFeedingCount} 次{supplementCount > 0 ? ` · 加奶 ${supplementCount} 次` : ""} · 共{" "}
+                {formatFeedingAmount(feedingTotal)} · 屎 {poopCount} 次 · 尿 {peeCount} 次
               </span>
           )}
           <AnimatedList key={`${dayStart}-${filter}`} emptyState={(
@@ -357,7 +378,7 @@ export function QuickLogPage() {
                     : "今天还没有尿记录。"}
             </span>
           )}>
-            {dayRecords.map((item) =>
+            {visibleRecords.map((item) =>
               item.kind === "feeding" ? (
                 <FeedingRow
                   key={`feeding-${item.record.id}`}
@@ -374,7 +395,10 @@ export function QuickLogPage() {
                   record={item.record}
                   previousRecordedAt={item.previousRecordedAt}
                   onTimeChange={(recordedAt) => update("excretion", item.record.id, { recordedAt })}
-                  onAmountChange={(amount) => update("excretion", item.record.id, { amount })}
+                  onAmountChange={(amount) => {
+                    setEditError("");
+                    void update("excretion", item.record.id, { amount }).catch(() => setEditError("屎尿量修改未确认，请核对同步后的记录。"));
+                  }}
                   onDelete={() => remove("excretion", item.record.id)}
                 />
               ),
@@ -383,6 +407,20 @@ export function QuickLogPage() {
         </div>
       </section>
     </div>
+  );
+}
+
+function LiveInterval({ start, onClick, paused }: { start: number | null; onClick?: () => void; paused?: boolean }) {
+  const now = Date.now();
+  useRefreshAt(start == null || paused ? null : now + 1000 - (now - start) % 1000);
+  return (
+    <IntervalHighlight
+      text={feedingIntervalText(start, now)}
+      runningSince={start}
+      fitText
+      onClick={onClick}
+      actionLabel="点击放大喂奶计时"
+    />
   );
 }
 
@@ -398,19 +436,28 @@ function FeedingRow({
   previousStartedAt: number | null;
   displayedAmount: number | null;
   onAdjust: (delta: number) => void;
-  onTimeChange: (timeMillis: number) => void;
+  onTimeChange: (timeMillis: number) => Promise<void>;
   onDelete: () => Promise<void>;
 }) {
   const duration = feedingDurationMinutes(record);
+  const isSupplement = isSupplementFeeding(record);
 
   return (
     <div className="list-row">
-      <span className="icon-badge" style={{ background: "rgb(30 136 229 / 14%)", color: "var(--blue)" }}>
+      <span
+        className="icon-badge"
+        style={
+          isSupplement
+            ? { background: "rgb(245 124 0 / 14%)", color: "var(--orange)" }
+            : { background: "rgb(30 136 229 / 14%)", color: "var(--blue)" }
+        }
+      >
         <Icon name="bottle" />
       </span>
       <div className="content">
         <div className="record-time-row">
-          <RecordTimeInput timeMillis={record.startedAt} label="修改喂奶时间" onChange={onTimeChange} />
+          <RecordTimeInput timeMillis={record.startedAt} label={isSupplement ? "修改加奶时间" : "修改喂奶时间"} onChange={onTimeChange} />
+          {isSupplement && <span className="feeding-type-tag">加奶</span>}
           {duration != null && <span className="muted">· {duration} 分</span>}
         </div>
       </div>
@@ -447,7 +494,7 @@ function ExcretionRow({
 }: {
   record: ExcretionRecord;
   previousRecordedAt: number | null;
-  onTimeChange: (timeMillis: number) => void;
+  onTimeChange: (timeMillis: number) => Promise<void>;
   onAmountChange: (amount: "less" | "more") => void;
   onDelete: () => Promise<void>;
 }) {
@@ -501,7 +548,7 @@ function RecordTimeInput({
 }: {
   timeMillis: number;
   label: string;
-  onChange: (timeMillis: number) => void;
+  onChange: (timeMillis: number) => Promise<void>;
 }) {
   const sourceDate = new Date(timeMillis);
   const [isOpen, setIsOpen] = useState(false);
@@ -526,10 +573,10 @@ function RecordTimeInput({
         <Modal
           title="修改记录时间"
           onDismiss={() => setIsOpen(false)}
-          onSave={() => {
+          onSave={async () => {
             const next = new Date(timeMillis);
             next.setHours(hours, minutes, 0, 0);
-            onChange(next.getTime());
+            await onChange(next.getTime());
             setIsOpen(false);
           }}
         >

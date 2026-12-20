@@ -1,12 +1,13 @@
+import { useRefreshAt } from "../lib/useRefreshAt";
 import { DeleteRecordButton } from "../components/DeleteRecordButton";
 import { AnimatedList } from "../components/AnimatedList";
 import { Icon, type IconName } from "../components/Icon";
 import { useMemo, useRef, useState } from "react";
-import type { RecordKind } from "../../shared/types";
+import { isSupplementFeeding, type RecordKind } from "../../shared/types";
 import { RecordEditorModal } from "../components/RecordEditor";
 import { EmptyState } from "../components/widgets";
 import { DateDisplay, excretionAmountNames, formatFeedingAmount } from "../lib/display";
-import { buildTimeline, recordKindMeta, recordKinds, type TimelineItem } from "../lib/timeline";
+import { buildTimeline, dayIntervals, recordKindMeta, recordKinds, type TimelineItem } from "../lib/timeline";
 import { useData } from "../store";
 import { useAccess } from "../auth";
 
@@ -39,6 +40,7 @@ function dayTitle(timeMillis: number): string {
 
 export function TimelinePage() {
   const { canWrite } = useAccess();
+  useRefreshAt(DateDisplay.startOfDayOffset(-1));
   const { records, remove } = useData();
   const [selectedKind, setSelectedKind] = useState<RecordKind | null>(null);
   const [selectedDay, setSelectedDay] = useState(() => DateDisplay.startOfDay(Date.now()));
@@ -49,11 +51,9 @@ export function TimelinePage() {
     label: offset === 0 ? "今天" : offset === 1 ? "昨天" : offset === 2 ? "前天" : DateDisplay.shortDate(DateDisplay.startOfDayOffset(offset)),
   }));
 
-  const allItems = useMemo(() => buildTimeline(records), [records]);
   const dayEnd = DateDisplay.nextDay(selectedDay);
-  const dayItems = allItems.filter(
-    (item) => item.recordedAt >= selectedDay && item.recordedAt < dayEnd,
-  );
+  const dayItems = useMemo(() => buildTimeline(records, selectedDay, dayEnd), [records, selectedDay, dayEnd]);
+  const previousTimes = useMemo(() => dayIntervals(records, selectedDay, dayEnd), [records, selectedDay, dayEnd]);
   const visibleItems = selectedKind ? dayItems.filter((item) => item.kind === selectedKind) : dayItems;
 
   const counts = useMemo(() => {
@@ -69,20 +69,9 @@ export function TimelinePage() {
   };
 
   const intervalFor = (item: TimelineItem): string | null => {
-    if (item.kind !== "feeding" && item.kind !== "excretion") return null;
-    const index = allItems.findIndex((candidate) => candidate.id === item.id);
-    if (index < 0) return null;
-    const previous = allItems.slice(index + 1).find((candidate) => {
-      if (item.kind === "feeding") return candidate.kind === "feeding";
-      return (
-        candidate.kind === "excretion" &&
-        candidate.record.kind === "excretion" &&
-        item.record.kind === "excretion" &&
-        candidate.record.record.type === item.record.record.type
-      );
-    });
-    if (!previous) return null;
-    return DateDisplay.compactDurationText((item.recordedAt - previous.recordedAt) / 1000);
+    if (item.record.kind !== "feeding" && item.record.kind !== "excretion") return null;
+    const previous = previousTimes.get(item.record.record);
+    return previous == null ? null : DateDisplay.compactDurationText((item.recordedAt - previous) / 1000);
   };
 
   const primaryValueFor = (item: TimelineItem): string | null => {
@@ -189,8 +178,14 @@ export function TimelinePage() {
                     ? "poop"
                     : "droplets"
                   : meta.icon;
+              const isSupplement =
+                item.record.kind === "feeding" && isSupplementFeeding(item.record.record);
               const rowTint =
-                item.record.kind === "excretion" && item.record.record.type === "pee" ? "var(--yellow)" : meta.tint;
+                item.record.kind === "excretion" && item.record.record.type === "pee"
+                  ? "var(--yellow)"
+                  : isSupplement
+                    ? "var(--orange)"
+                    : meta.tint;
               const interval = intervalFor(item);
               const primaryValue = primaryValueFor(item);
               const isIntervalRecord = item.kind === "feeding" || item.kind === "excretion";
@@ -209,6 +204,7 @@ export function TimelinePage() {
                         <span className="semibold">{item.title}</span>
                       )}
                       <span className="timeline-record-time">{DateDisplay.clockTime(item.recordedAt)}</span>
+                      {isSupplement && <span className="feeding-type-tag">加奶</span>}
                     </span>
                     <span className="timeline-record-time-spacer" aria-hidden="true" />
                     <span

@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Icon, type IconName } from "./Icon";
 import { intervalSweepFrames } from "../lib/intervalProgress";
 import {
@@ -77,39 +77,56 @@ export function Modal({
 }: {
   title: string;
   onDismiss: () => void;
-  onSave?: () => void;
+  onSave?: () => void | Promise<void>;
   canSave?: boolean;
   saveLabel?: string;
   onDelete?: () => void;
   children: ReactNode;
 }) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const save = async () => {
+    if (!canSave || !onSave || saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      await onSave();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "保存未确认，请核对记录。");
+    } finally {
+      setSaving(false);
+    }
+  };
   return (
     <div
       className="modal-backdrop"
       onClick={(event) => {
-        if (event.target === event.currentTarget) onDismiss();
+        if (!saving && event.target === event.currentTarget) onDismiss();
       }}
     >
       <div className="modal">
         <div className="modal-header">
-          <button type="button" onClick={onDismiss}>
+          <button type="button" disabled={saving} onClick={onDismiss}>
             取消
           </button>
           <span className="modal-title">{title}</span>
           <span>
             {onDelete && (
-              <button type="button" className="danger" onClick={onDelete}>
+              <button type="button" className="danger" disabled={saving} onClick={onDelete}>
                 删除
               </button>
             )}
             {onSave && (
-              <button type="button" disabled={!canSave} onClick={onSave}>
-                {saveLabel}
+              <button type="button" disabled={!canSave || saving} onClick={save}>
+                {saving ? "处理中…" : saveLabel}
               </button>
             )}
           </span>
         </div>
-        <div className="modal-body">{children}</div>
+        <div className="modal-body">
+          {error && <div role="alert" className="error-text">{error}</div>}
+          {children}
+        </div>
       </div>
     </div>
   );
@@ -230,17 +247,21 @@ export function IntervalHighlight({
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fitValue);
     if (valueRef.current) observer?.observe(valueRef.current);
     window.addEventListener("resize", fitValue);
-    document.fonts?.addEventListener("loadingdone", fitValue);
+    document.fonts?.addEventListener?.("loadingdone", fitValue);
     return () => {
       observer?.disconnect();
       window.removeEventListener("resize", fitValue);
-      document.fonts?.removeEventListener("loadingdone", fitValue);
+      document.fonts?.removeEventListener?.("loadingdone", fitValue);
     };
   }, [fitText, fitValue]);
 
   useLayoutEffect(() => {
     const ring = progressRef.current;
     if (!ring) return;
+    if (typeof ring.animate !== "function") {
+      ring.hidden = true;
+      return;
+    }
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     let previousWidth = 0;
     let previousHeight = 0;

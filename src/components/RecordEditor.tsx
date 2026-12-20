@@ -92,14 +92,24 @@ function FeedingEditorInner({
 }) {
   const [startedAt, setStartedAt] = useState(original.startedAt);
   const [endedAt, setEndedAt] = useState(original.endedAt ?? original.startedAt);
-  const [typeIndex, setTypeIndex] = useState(original.feedingType === "mixed" ? 1 : 0);
+  const typeOptions: Array<{ value: import("../../shared/types").FeedingType; label: string }> = [
+    { value: "formula", label: "奶粉" },
+    { value: "mixed", label: "混合" },
+    { value: "supplement", label: "加奶" },
+  ];
+  const initialTypeIndex = Math.max(
+    typeOptions.findIndex((option) => option.value === original.feedingType),
+    0,
+  );
+  const [typeIndex, setTypeIndex] = useState(initialTypeIndex);
   const [formulaStartedAt, setFormulaStartedAt] = useState(original.formulaStartedAt);
   const [amountText, setAmountText] = useState(
     original.amountML != null ? `${Math.round(original.amountML)}` : "",
   );
   const [note, setNote] = useState(original.note);
 
-  const isMixed = typeIndex === 1;
+  const selectedType = typeOptions[typeIndex]?.value ?? "formula";
+  const isMixed = selectedType === "mixed";
 
   return (
     <Modal
@@ -113,7 +123,7 @@ function FeedingEditorInner({
           startedAt,
           endedAt,
           formulaStartedAt: isMixed ? formulaStartedAt : null,
-          feedingType: isMixed ? "mixed" : "formula",
+          feedingType: selectedType,
           amountML: trimmed === "" ? null : Number(trimmed),
           note,
         });
@@ -123,15 +133,16 @@ function FeedingEditorInner({
       <DateTimeField label="开始时间" value={startedAt} onChange={setStartedAt} />
       <DateTimeField label="结束时间" value={endedAt} onChange={(value) => setEndedAt(Math.max(value, startedAt))} />
       <Segmented
-        options={["奶粉", "混合"]}
+        options={typeOptions.map((option) => option.label)}
         selectedIndex={typeIndex}
         onSelect={(index) => {
           setTypeIndex(index);
-          if (index === 1 && formulaStartedAt == null) {
+          const nextType = typeOptions[index]?.value ?? "formula";
+          if (nextType === "mixed" && formulaStartedAt == null) {
             // 默认取喂奶时段的中点作为奶粉开始时间
             const fallbackEnd = endedAt > startedAt ? endedAt : startedAt + 15 * 60_000;
             setFormulaStartedAt(startedAt + Math.max(Math.floor((fallbackEnd - startedAt) / 2), 0));
-          } else if (index === 0) {
+          } else if (nextType !== "mixed") {
             setFormulaStartedAt(null);
           }
         }}

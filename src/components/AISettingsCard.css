@@ -1,0 +1,149 @@
+.settings-page > .settings-ai-card { grid-column: 1 / -1; }
+.settings-ai-card p { margin: 0; line-height: 1.5; }
+
+.ai-settings-form { display: grid; gap: 14px; }
+
+.ai-settings-fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ai-settings-fieldset legend { padding: 0; margin-bottom: 12px; }
+
+.ai-settings-providers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-gap: 12px;
+}
+
+.ai-settings-provider {
+  min-width: 0;
+  border: 1px solid var(--surface-variant);
+  border-radius: 16px;
+  padding: 8px 12px 12px;
+  background: var(--surface);
+}
+
+.ai-settings-provider.is-selected {
+  border-color: var(--pink);
+  border-color: color-mix(in srgb, var(--pink) 45%, var(--surface));
+  background: color-mix(in srgb, var(--pink) 4%, var(--surface));
+}
+
+.ai-settings-heading, .ai-settings-key-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.ai-settings-heading { border-bottom: 1px solid var(--surface-variant); }
+
+.ai-settings-choice {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.ai-settings-choice input {
+  width: 17px;
+  height: 17px;
+  margin: 0 8px 0 0;
+  padding: 0;
+  flex-shrink: 0;
+  accent-color: var(--pink);
+}
+
+.ai-settings-badge {
+  margin-left: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--surface-variant);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ai-settings-badge.is-configured {
+  background: rgba(47, 158, 99, 0.13);
+  color: var(--text);
+  color: color-mix(in srgb, var(--green) 68%, var(--text));
+}
+
+.ai-settings-badge.is-pending { background: var(--tone-rose, var(--surface-variant)); }
+
+.ai-settings-key-label { min-height: 38px; margin-top: 2px; }
+.ai-settings-key-label .field-label { font-size: 13px; }
+.ai-settings-input { position: relative; }
+
+.ai-settings-input input {
+  display: block;
+  min-height: 44px;
+  padding-right: 56px;
+  border-radius: 10px;
+}
+
+.ai-settings-action { min-height: 44px; color: var(--pink); font-size: 13px; font-weight: 600; }
+.ai-settings-key-actions { display: flex; flex-wrap: wrap; }
+.ai-settings-reveal { min-height: 38px; padding-left: 12px; }
+.ai-settings-remove { min-height: 38px; padding-left: 12px; color: var(--text-secondary); }
+.ai-settings-remove:hover { color: var(--pink); }
+.ai-settings-visibility { position: absolute; inset: 0 0 0 auto; top: 0; right: 0; bottom: 0; min-width: 52px; }
+.ai-settings-removal-note { min-height: 44px; padding: 10px 12px; border-radius: 10px; background: var(--surface-variant); }
+.settings-ai-card .ai-settings-key-message { margin-bottom: 8px; }
+
+.ai-settings-revealed-key {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--surface-variant);
+  border-radius: 10px;
+}
+
+.ai-settings-revealed-key code {
+  font-size: 14px;
+  word-break: break-all;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.ai-settings-footer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  grid-gap: 10px 16px;
+}
+
+.ai-settings-message { display: grid; grid-gap: 4px; }
+.ai-settings-feedback { display: flex; align-items: center; color: var(--text); color: color-mix(in srgb, var(--green) 68%, var(--text)); }
+.ai-settings-feedback svg { margin-right: 6px; flex-shrink: 0; }
+.ai-settings-error { color: var(--red); overflow-wrap: anywhere; }
+
+.settings-ai-card .ai-settings-save {
+  width: auto;
+  min-width: 112px;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 12px;
+  color: #fff;
+  background: #c62b63;
+  background: color-mix(in srgb, var(--pink) 86%, #000);
+  font-size: 15px;
+}
+
+.settings-ai-card .ai-settings-save:disabled {
+  background: var(--surface-variant);
+  color: var(--text-secondary);
+  opacity: 1;
+}
+
+@media (max-width: 600px) {
+  .ai-settings-providers, .ai-settings-footer { grid-template-columns: minmax(0, 1fr); }
+  .settings-ai-card .ai-settings-save { width: 100%; }
+}

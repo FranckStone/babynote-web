@@ -1,6 +1,7 @@
 import type { AllRecords, RecordKind, TrashItem, SessionInfo, ShareKey, CreateShareKey } from "../shared/types";
+import type { AIProvider, AISettings, UpdateAISettings } from "../shared/ai";
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
+async function requestResponse(path: string, options?: RequestInit): Promise<Response> {
   const response = await fetch(path, {
     headers: { "Content-Type": "application/json" },
     ...options,
@@ -15,7 +16,28 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     const body = (await response.json().catch(() => null)) as { error?: string } | null;
     throw new Error(body?.error ?? `请求失败 (${response.status})`);
   }
+  return response;
+}
+
+async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const response = await requestResponse(path, options);
   return response.json() as Promise<T>;
+}
+
+// 限制切网时写请求挂起的时间。连接中断时服务端可能已提交，不能自动重发。
+async function writeRecord<T>(path: string, method: string, payload?: Record<string, unknown>) {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 20_000);
+  try {
+    return await request<T>(path, { method, body: JSON.stringify(payload), signal: controller.signal });
+  } catch (cause) {
+    if (controller.signal.aborted || cause instanceof TypeError) {
+      throw new Error("网络异常，保存结果未确认，请先核对记录。");
+    }
+    throw cause;
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 export class UnauthorizedError extends Error {
@@ -25,6 +47,10 @@ export class UnauthorizedError extends Error {
 }
 
 export const api = {
+  fetchAISettings: () => request<AISettings>("/api/ai/settings", { cache: "no-store" }),
+  revealSavedAIKey: (provider: AIProvider, signal: AbortSignal) =>
+    request<{ key: string }>(`/api/ai/settings/${provider}/reveal`, { method: "POST", cache: "no-store", signal }),
+  updateAISettings: (payload: UpdateAISettings) => request<AISettings>("/api/ai/settings", { method: "PATCH", body: JSON.stringify(payload) }),
   login: (password: string) =>
     request<SessionInfo>("/api/login", { method: "POST", body: JSON.stringify({ password }) }),
 
@@ -40,25 +66,34 @@ export const api = {
 
   me: () => request<SessionInfo>("/api/me"),
 
-  fetchRecords: async () => {
+  fetchRecords: async (version: string | null = null) => {
     const controller = new AbortController();
     // iPad 切网时 fetch 可能长期不结束，不能让一次挂起阻塞后续同步。
     const timeout = window.setTimeout(() => controller.abort(), 15_000);
     try {
-      return await request<AllRecords>("/api/records", { signal: controller.signal, cache: "no-store" });
+      const response = await requestResponse("/api/records", {
+        signal: controller.signal,
+        cache: "no-store",
+        headers: version ? { "X-Records-Version": version } : {},
+      });
+      if (response.status === 204) return null;
+      return {
+        version: response.headers.get("X-Records-Version"),
+        records: await response.json() as AllRecords,
+      };
     } finally {
       window.clearTimeout(timeout);
     }
   },
 
   create: <T>(kind: RecordKind, payload: Record<string, unknown>) =>
-    request<T>(`/api/${kind}`, { method: "POST", body: JSON.stringify(payload) }),
+    writeRecord<T>(`/api/${kind}`, "POST", payload),
 
   update: <T>(kind: RecordKind, id: number, payload: Record<string, unknown>) =>
-    request<T>(`/api/${kind}/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
+    writeRecord<T>(`/api/${kind}/${id}`, "PUT", payload),
 
   remove: (kind: RecordKind, id: number) =>
-    request<{ ok: true }>(`/api/${kind}/${id}`, { method: "DELETE" }),
+    writeRecord<{ ok: true }>(`/api/${kind}/${id}`, "DELETE"),
 
   fetchTrash: () => request<TrashItem[]>("/api/trash"),
 
@@ -69,7 +104,7 @@ export const api = {
     request<{ ok: true }>(`/api/trash/${kind}/${id}`, { method: "DELETE" }),
 };
 
-/** 流式读取 DeepSeek 解读，每收到一段正文回调一次。 */
+/** 流式读取 AI 解读，每收到一段正文回调一次。 */
 export async function streamFeedingAnalysis(
   summary: unknown,
   onText: (text: string) => void,

@@ -26,7 +26,7 @@ function escapeCell(value: Cell): string {
   let text = `${value}`;
   // 防止以 = + - @ 开头的备注在表格软件里被当成公式执行。
   if (typeof value === "string" && /^[=+\-@\t\r]/.test(text)) text = `'${text}`;
-  return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
 function toCSV(header: string[], rows: Cell[][]): string {

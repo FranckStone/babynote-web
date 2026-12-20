@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { RecordKind } from "../../shared/types";
+import { isSupplementFeeding, type RecordKind } from "../../shared/types";
 import {
   WeightDisplay,
   doseText,
@@ -45,7 +45,10 @@ function FeedingForm({ onDismiss }: { onDismiss: () => void }) {
   const { records, create } = useData();
   const [startedAt, setStartedAt] = useState(() => Date.now());
   const [endedAt, setEndedAt] = useState(() => Date.now() + 15 * 60_000);
-  const latestAmount = records.feedings.find((record) => record.amountML != null)?.amountML ?? null;
+  const latestAmount =
+    records.feedings.find((record) => !isSupplementFeeding(record) && record.amountML != null)?.amountML ??
+    records.feedings.find((record) => record.amountML != null)?.amountML ??
+    null;
   const [amountText, setAmountText] = useState(() => {
     const suggested = latestAmount != null ? Math.floor(latestAmount) : 60;
     return `${[30, 60, 90, 120, 150, 180].includes(suggested) ? suggested : 60}`;
@@ -53,7 +56,8 @@ function FeedingForm({ onDismiss }: { onDismiss: () => void }) {
   const [note, setNote] = useState("");
 
   const canSave = endedAt >= startedAt && Number.isFinite(Number(amountText.trim())) && amountText.trim() !== "";
-  const previousStart = records.feedings.find((record) => record.startedAt < startedAt)?.startedAt ?? null;
+  const previousStart =
+    records.feedings.find((record) => !isSupplementFeeding(record) && record.startedAt < startedAt)?.startedAt ?? null;
 
   return (
     <Modal

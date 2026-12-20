@@ -1,5 +1,6 @@
+import { useRefreshAt } from "../lib/useRefreshAt";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { FeedingRecord, WeightRecord } from "../../shared/types";
+import { isSupplementFeeding, type FeedingRecord, type WeightRecord } from "../../shared/types";
 import { streamFeedingAnalysis } from "../api";
 import { DateDisplay, formatFeedingAmount } from "../lib/display";
 import { resolveDayRange, type DayRange } from "../lib/feedingRange";
@@ -44,7 +45,9 @@ const hoursText = (hours: number) => {
 };
 
 export function FeedingTrend({ feedings, weights }: { feedings: FeedingRecord[]; weights: WeightRecord[] }) {
-  const analysis = useMemo(() => analyzeFeedings(feedings, weights), [feedings, weights]);
+  const minute = Math.floor(Date.now() / 60_000);
+  useRefreshAt((minute + 1) * 60_000);
+  const analysis = useMemo(() => analyzeFeedings(feedings, weights), [feedings, weights, minute]);
   const insights = useMemo(() => buildInsights(analysis), [analysis]);
   const [rangeIndex, setRangeIndex] = useState(RANGE_OPTIONS.length - 1);
   const [customDates, setCustomDates] = useState<DayRange | null>(null);
@@ -175,7 +178,8 @@ export function FeedingTrend({ feedings, weights }: { feedings: FeedingRecord[];
                 <span className="feeding-tooltip-feeds">
                   {day.feeds.map((feed) => (
                     <span key={feed.id}>
-                      {DateDisplay.clockTime(feed.startedAt)} <b>{feed.amountML ?? "—"}</b>
+                      {DateDisplay.clockTime(feed.startedAt)}{" "}
+                      <b>{isSupplementFeeding(feed) ? `+${feed.amountML ?? "—"}` : (feed.amountML ?? "—")}</b>
                     </span>
                   ))}
                 </span>
@@ -274,7 +278,7 @@ function AIInsight({ analysis }: { analysis: FeedingAnalysis }) {
       <div className="row">
         <span className="semibold small">AI 解读</span>
         <span className="muted" style={{ fontSize: 12 }}>
-          DeepSeek
+          喂养趋势分析
           {!isRunning && result && ` · ${DateDisplay.shortDate(result.createdAt)} ${DateDisplay.clockTime(result.createdAt)}`}
           {isStale && " · 记录有更新"}
         </span>
@@ -351,7 +355,12 @@ function useElementWidth<T extends HTMLElement>() {
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
-    setWidth(element.clientWidth);
+    const measure = () => setWidth(element.clientWidth);
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
     const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
     observer.observe(element);
     return () => observer.disconnect();

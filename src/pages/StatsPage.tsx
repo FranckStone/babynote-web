@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import type { BloodGlucoseRecord, FeedingRecord } from "../../shared/types";
+import { isSupplementFeeding, type FeedingRecord } from "../../shared/types";
 import { ExportDataModal } from "../components/ExportDataModal";
 import { FeedingTrend } from "../components/FeedingTrend";
 import { Icon } from "../components/Icon";
@@ -8,14 +8,15 @@ import {
   DateDisplay,
   WeightDisplay,
   bloodGlucoseMomentNames,
-  bloodGlucoseMoments,
   dailyControlUpperLimit,
   diagnosisUpperLimit,
   excretionTypeNames,
+  feedingTypeNames,
   format1,
   formatFeedingAmount,
 } from "../lib/display";
 import { breastDurationMinutes, feedingDurationMinutes, formulaDurationMinutes } from "../lib/timeline";
+import { glucoseDays, type MomentPoint } from "../lib/glucose";
 import { useData } from "../store";
 
 type StatsDestination = "overview" | "feeding" | "weight" | "excretion" | "bloodGlucose";
@@ -76,12 +77,13 @@ function StatsOverview({ onNavigate }: { onNavigate: (destination: StatsDestinat
   const { feedings, weights, medications, fetalMovements, bloodGlucoses, excretions } = records;
 
   const averageIntervalHours = useMemo(() => {
-    if (feedings.length < 2) return null;
+    const mainFeedings = feedings.filter((record) => !isSupplementFeeding(record));
+    if (mainFeedings.length < 2) return null;
     let total = 0;
-    for (let index = 0; index < feedings.length - 1; index += 1) {
-      total += (feedings[index].startedAt - feedings[index + 1].startedAt) / 3_600_000;
+    for (let index = 0; index < mainFeedings.length - 1; index += 1) {
+      total += (mainFeedings[index].startedAt - mainFeedings[index + 1].startedAt) / 3_600_000;
     }
-    return total / (feedings.length - 1);
+    return total / (mainFeedings.length - 1);
   }, [feedings]);
 
   return (
@@ -158,19 +160,39 @@ function StatsOverview({ onNavigate }: { onNavigate: (destination: StatsDestinat
   );
 }
 
+// 只限制明细的 DOM 数量。摘要、趋势、对比和导出仍包含所有日期。
+function useDayLimit() {
+  const [limit, setLimit] = useState(14);
+  const more = (total: number) => total > limit && (
+    <button type="button" className="stats-download-button" onClick={() => setLimit((value) => value + 14)}>
+      查看更早记录（还有 {total - limit} 天）
+    </button>
+  );
+  return { limit, more };
+}
+
 // ---------- 喂奶统计 ----------
 
 function FeedingStats() {
   const { records } = useData();
   const [exportOpen, setExportOpen] = useState(false);
+  const { limit, more } = useDayLimit();
 
-  const { dailyGroups, totalCount, totalAmount } = useMemo(() => {
+  const { dailyGroups, totalCount, supplementCount, totalAmount } = useMemo(() => {
     const ascending = [...records.feedings].sort((a, b) => a.startedAt - b.startedAt);
     let previousStartedAt: number | null = null;
     let total = 0;
+    let mainCount = 0;
+    let topUpCount = 0;
     const items = ascending.map((record) => {
-      const item = { record, previousStartedAt };
-      previousStartedAt = record.startedAt;
+      const supplement = isSupplementFeeding(record);
+      const item = { record, previousStartedAt: supplement ? null : previousStartedAt };
+      if (supplement) {
+        topUpCount += 1;
+      } else {
+        mainCount += 1;
+        previousStartedAt = record.startedAt;
+      }
       total += record.amountML ?? 0;
       return item;
     });
@@ -185,7 +207,8 @@ function FeedingStats() {
 
     return {
       dailyGroups: [...groups.entries()].sort((a, b) => b[0] - a[0]),
-      totalCount: items.length,
+      totalCount: mainCount,
+      supplementCount: topUpCount,
       totalAmount: total,
     };
   }, [records.feedings]);
@@ -207,32 +230,38 @@ function FeedingStats() {
         </button>
       </div>
       {exportOpen && <ExportDataModal records={records} onDismiss={() => setExportOpen(false)} />}
-      {dailyGroups.map(([day, items]) => (
-        <section key={day} className="card">
-          <div className="row">
-            <span className="semibold small">{DateDisplay.shortDate(day)}</span>
-            <span className="spacer" />
-            <span className="muted small">
-              {items.length} 次
-              {items.some((item) => item.record.amountML != null) &&
-                ` · ${formatFeedingAmount(items.reduce((sum, item) => sum + (item.record.amountML ?? 0), 0))}`}
-            </span>
-          </div>
-          {items.map((item, index) => (
-            <FeedingStatsRow
-              key={item.record.id}
-              record={item.record}
-              previousStartedAt={item.previousStartedAt}
-              showDivider={index !== items.length - 1}
-            />
-          ))}
-        </section>
-      ))}
+      {dailyGroups.slice(0, limit).map(([day, items]) => {
+        const dayMainCount = items.filter((item) => !isSupplementFeeding(item.record)).length;
+        const daySupplementCount = items.length - dayMainCount;
+        return (
+          <section key={day} className="card">
+            <div className="row">
+              <span className="semibold small">{DateDisplay.shortDate(day)}</span>
+              <span className="spacer" />
+              <span className="muted small">
+                {dayMainCount} 次{daySupplementCount > 0 ? ` · 加奶 ${daySupplementCount} 次` : ""}
+                {items.some((item) => item.record.amountML != null) &&
+                  ` · ${formatFeedingAmount(items.reduce((sum, item) => sum + (item.record.amountML ?? 0), 0))}`}
+              </span>
+            </div>
+            {items.map((item, index) => (
+              <FeedingStatsRow
+                key={item.record.id}
+                record={item.record}
+                previousStartedAt={item.previousStartedAt}
+                showDivider={index !== items.length - 1}
+              />
+            ))}
+          </section>
+        );
+      })}
+      {more(dailyGroups.length)}
 
       <section className="card">
         <h2 className="card-title">统计摘要</h2>
         <span className="small">天数：{dailyGroups.length}</span>
         <span className="small">喂奶总次数：{totalCount}</span>
+        {supplementCount > 0 && <span className="small">加奶总次数：{supplementCount}</span>}
         {totalAmount > 0 && <span className="small">奶粉总量：{formatFeedingAmount(totalAmount)}</span>}
         {dailyGroups.length > 0 && (
           <span className="small">日均喂奶：{format1(totalCount / dailyGroups.length)} 次</span>
@@ -251,7 +280,9 @@ function FeedingStatsRow({
   previousStartedAt: number | null;
   showDivider: boolean;
 }) {
+  const isSupplement = isSupplementFeeding(record);
   const intervalText = (() => {
+    if (isSupplement) return "加奶（不计间隔）";
     if (previousStartedAt == null) return "首次记录";
     const minutes = Math.max(Math.floor((record.startedAt - previousStartedAt) / 60_000), 0);
     const hours = Math.floor(minutes / 60);
@@ -290,9 +321,11 @@ function FeedingStatsRow({
         </div>
         <div className="content">
           <div className="row">
-            <span className="semibold small">{record.feedingType === "mixed" ? "混合" : "奶粉"}</span>
+            <span className="semibold small" style={isSupplement ? { color: "var(--orange)" } : undefined}>
+              {feedingTypeNames[record.feedingType] ?? "奶粉"}
+            </span>
             <span className="spacer" />
-            <span className="semibold small" style={{ color: "var(--pink)" }}>
+            <span className="semibold small" style={{ color: isSupplement ? "var(--orange)" : "var(--pink)" }}>
               {amountText}
             </span>
           </div>
@@ -492,6 +525,7 @@ function WeightLineChart({ points }: { points: { day: number; jin: number }[] })
 // ---------- 屎尿统计 ----------
 
 function ExcretionStats() {
+  const { limit, more } = useDayLimit();
   const { records } = useData();
 
   const dailyGroups = useMemo(() => {
@@ -515,7 +549,7 @@ function ExcretionStats() {
 
   return (
     <>
-      {dailyGroups.map(([day, dayRecords]) => {
+      {dailyGroups.slice(0, limit).map(([day, dayRecords]) => {
         const poopCount = dayRecords.filter((record) => record.type === "poop").length;
         const peeCount = dayRecords.filter((record) => record.type === "pee").length;
         const parts: string[] = [];
@@ -558,6 +592,7 @@ function ExcretionStats() {
           </section>
         );
       })}
+      {more(dailyGroups.length)}
 
       <section className="card">
         <h2 className="card-title">统计摘要</h2>
@@ -573,44 +608,15 @@ function ExcretionStats() {
 
 // ---------- 血糖统计 ----------
 
-interface MomentPoint {
-  day: number;
-  moment: string;
-  value: number;
-  recordedAt: number | null;
-}
-
 function BloodGlucoseStats() {
+  const { limit, more } = useDayLimit();
   const { records } = useData();
   const [comparisonEnabled, setComparisonEnabled] = useState(false);
 
-  const daysDesc = useMemo(
-    () =>
-      [...new Set(records.bloodGlucoses.map((record) => DateDisplay.startOfDay(record.recordedAt)))].sort(
-        (a, b) => b - a,
-      ),
-    [records.bloodGlucoses],
-  );
+  const days = useMemo(() => glucoseDays(records.bloodGlucoses), [records.bloodGlucoses]);
+  const chartPoints = days.flatMap((day) => day.measured);
 
-  // 每天每个时段取最新一条
-  const chartPoints = useMemo(() => {
-    const lookup = new Map<string, BloodGlucoseRecord>();
-    for (const record of [...records.bloodGlucoses].sort((a, b) => b.recordedAt - a.recordedAt)) {
-      const key = `${DateDisplay.startOfDay(record.recordedAt)}-${record.moment}`;
-      if (!lookup.has(key)) lookup.set(key, record);
-    }
-
-    const points: MomentPoint[] = [];
-    for (const day of daysDesc) {
-      for (const moment of bloodGlucoseMoments) {
-        const record = lookup.get(`${day}-${moment}`);
-        points.push({ day, moment, value: record?.valueMMOL ?? 0, recordedAt: record?.recordedAt ?? null });
-      }
-    }
-    return points;
-  }, [records.bloodGlucoses, daysDesc]);
-
-  if (chartPoints.length === 0) {
+  if (days.length === 0) {
     return <EmptyState icon="bloodDrop" text="暂无血糖数据" />;
   }
 
@@ -627,25 +633,21 @@ function BloodGlucoseStats() {
 
   return (
     <>
-      {daysDesc.map((day) => {
-        const dayPoints = chartPoints.filter((point) => point.day === day);
-        const dayAverage = dayPoints.reduce((total, point) => total + point.value, 0) / dayPoints.length;
-
-        return (
-          <section key={day} className="card">
-            <div className="row">
-              <span className="semibold small">{DateDisplay.shortDate(day)}</span>
-              <span className="spacer" />
-              <span className="muted small">平均 {format1(dayAverage)}</span>
-            </div>
-            <GlucoseDayChart points={dayPoints} comparisonEnabled={comparisonEnabled} />
-          </section>
-        );
-      })}
+      {days.slice(0, limit).map(({ day, points, average }) => (
+        <section key={day} className="card">
+          <div className="row">
+            <span className="semibold small">{DateDisplay.shortDate(day)}</span>
+            <span className="spacer" />
+            <span className="muted small">平均 {average == null ? "—" : format1(average)}</span>
+          </div>
+          <GlucoseDayChart points={points} comparisonEnabled={comparisonEnabled} />
+        </section>
+      ))}
+      {more(days.length)}
 
       <section className="card">
         <h2 className="card-title">统计摘要</h2>
-        <span className="small">天数：{daysDesc.length}</span>
+        <span className="small">天数：{days.length}</span>
         <span className="small">记录总数：{records.bloodGlucoses.length}</span>
         {average != null && <span className="small">平均血糖：{average.toFixed(2)} mmol/L</span>}
 
@@ -658,7 +660,7 @@ function BloodGlucoseStats() {
         </span>
 
         <label className="row small" style={{ cursor: "pointer" }}>
-          <span style={{ flex: 1 }}>对比当前展示数据并标出超标项</span>
+          <span style={{ flex: 1 }}>对比全部日期并标出超标项</span>
           <input
             type="checkbox"
             style={{ width: "auto" }}
@@ -695,7 +697,7 @@ function ComparisonList({
   limitResolver,
 }: {
   title: string;
-  points: MomentPoint[];
+  points: (MomentPoint & { value: number })[];
   limitResolver: (moment: string) => number | null;
 }) {
   return (
@@ -703,7 +705,7 @@ function ComparisonList({
       <span className="muted small semibold">{title}</span>
       {points.length === 0 ? (
         <span className="muted" style={{ fontSize: 12 }}>
-          当前展示数据未发现超标
+          全部日期未发现超标
         </span>
       ) : (
         points.map((point) => {
@@ -729,14 +731,14 @@ function GlucoseDayChart({ points, comparisonEnabled }: { points: MomentPoint[];
   const chartHeight = height - top - bottom;
   const slotWidth = width / points.length;
   const barWidth = 26;
-  const maxValue = Math.max(...points.map((point) => point.value), 10);
+  const maxValue = Math.max(...points.map((point) => point.value ?? 0), 10);
 
   return (
     <svg viewBox={`0 0 ${width} ${height}`} style={{ width: "100%", height: "auto" }} role="img" aria-label="血糖柱状图">
       {points.map((point, index) => {
         const centerX = slotWidth * index + slotWidth / 2;
-        const barHeight = (point.value / maxValue) * chartHeight;
-        const isExceeded = comparisonEnabled && point.value > dailyControlUpperLimit(point.moment);
+        const barHeight = ((point.value ?? 0) / maxValue) * chartHeight;
+        const isExceeded = comparisonEnabled && point.value != null && point.value > dailyControlUpperLimit(point.moment);
         const color = isExceeded ? "var(--red)" : "var(--pink)";
 
         return (
@@ -756,7 +758,7 @@ function GlucoseDayChart({ points, comparisonEnabled }: { points: MomentPoint[];
               fontSize={11}
               fill={isExceeded ? "var(--red)" : "var(--text-secondary)"}
             >
-              {format1(point.value)}
+              {point.value == null ? "—" : format1(point.value)}
             </text>
             <text x={centerX} y={height - 22} textAnchor="middle" fontSize={10} fill="var(--text-secondary)">
               {bloodGlucoseMomentNames[point.moment]}

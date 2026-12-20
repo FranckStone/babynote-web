@@ -1,8 +1,10 @@
-// DeepSeek 喂奶趋势解读：前端提交已汇总的统计数据，这里拼提示词并把模型输出以纯文本流转发回去。
-// API Key 只存在于 Worker secret(DEEPSEEK_API_KEY),不会下发到浏览器。
+// 前端提交汇总数据，服务器使用所选服务的 Key 转发纯文本流。
+import type { AIProvider } from "../shared/ai";
 
-const DEEPSEEK_URL = "https://api.deepseek.com/chat/completions";
-const DEFAULT_MODEL = "deepseek-flash";
+const PROVIDERS = {
+  deepseek: { name: "DeepSeek", url: "https://api.deepseek.com/chat/completions", model: "deepseek-flash" },
+  openai: { name: "OpenAI", url: "https://api.openai.com/v1/chat/completions", model: "gpt-4o-mini" },
+};
 const MAX_SUMMARY_BYTES = 24_000;
 
 const SYSTEM_PROMPT = `你是一位帮助新手父母看懂喂养记录的助手，熟悉婴儿配方奶喂养的常见规律。
@@ -20,13 +22,16 @@ const SYSTEM_PROMPT = `你是一位帮助新手父母看懂喂养记录的助手
 【可以试试】`;
 
 export interface AIEnv {
+  OPENAI_API_KEY?: string;
+  OPENAI_MODEL?: string;
   DEEPSEEK_API_KEY?: string;
   DEEPSEEK_MODEL?: string;
 }
 
-export async function streamFeedingAnalysis(env: AIEnv, rawBody: string): Promise<Response> {
-  if (!env.DEEPSEEK_API_KEY) {
-    return Response.json({ error: "服务器未配置 DeepSeek API Key" }, { status: 503 });
+export async function streamFeedingAnalysis(config: { provider: AIProvider; apiKey?: string; model?: string }, rawBody: string): Promise<Response> {
+  const service = PROVIDERS[config.provider];
+  if (!config.apiKey) {
+    return Response.json({ error: `未配置 ${service.name} API Key，请管理员在设置中配置` }, { status: 503 });
   }
   if (new TextEncoder().encode(rawBody).length > MAX_SUMMARY_BYTES) {
     return Response.json({ error: "统计数据过大" }, { status: 413 });
@@ -42,16 +47,16 @@ export async function streamFeedingAnalysis(env: AIEnv, rawBody: string): Promis
     return Response.json({ error: "缺少统计数据" }, { status: 400 });
   }
 
-  const upstream = await fetch(DEEPSEEK_URL, {
+  const upstream = await fetch(service.url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${env.DEEPSEEK_API_KEY}`,
+      Authorization: `Bearer ${config.apiKey}`,
     },
     body: JSON.stringify({
-      model: env.DEEPSEEK_MODEL || DEFAULT_MODEL,
+      model: config.model || service.model,
       // 解读是短文本总结，关闭思考模式以加快首字返回。
-      thinking: { type: "disabled" },
+      ...(config.provider === "deepseek" ? { thinking: { type: "disabled" } } : {}),
       temperature: 0.4,
       max_tokens: 800,
       stream: true,
@@ -65,7 +70,7 @@ export async function streamFeedingAnalysis(env: AIEnv, rawBody: string): Promis
   if (!upstream || !upstream.ok || !upstream.body) {
     const status = upstream?.status ?? 502;
     const message =
-      status === 401 ? "DeepSeek API Key 无效" : status === 402 ? "DeepSeek 账户余额不足" : status === 429 ? "请求太频繁，请稍后再试" : "AI 服务暂时不可用";
+      status === 401 ? `${service.name} API Key 无效` : status === 402 ? `${service.name} 账户余额不足` : status === 429 ? "请求太频繁或额度不足，请稍后再试" : "AI 服务暂时不可用";
     return Response.json({ error: message }, { status: 502 });
   }
 
